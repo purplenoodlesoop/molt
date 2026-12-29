@@ -17,12 +17,12 @@ concurrency:
 
 jobs:
   check:
-    uses: purplenoodlesoop/core-flake/.github/workflows/check.yml@e23bcac54d40816b6a86b11fda541e82ad47ca58
+    uses: purplenoodlesoop/core-flake/.github/workflows/check.yml@0c1d1d2e614939d7da35a260266b6c8e6b1de21f
     with:
       parts: '["checks","plugin","push-vm"]'
 
   mac:
-    uses: purplenoodlesoop/core-flake/.github/workflows/elsewhere.yml@e23bcac54d40816b6a86b11fda541e82ad47ca58
+    uses: purplenoodlesoop/core-flake/.github/workflows/elsewhere.yml@0c1d1d2e614939d7da35a260266b6c8e6b1de21f
     with:
       name: mac
       machine: xcode-27
