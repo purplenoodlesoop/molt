@@ -1,0 +1,11 @@
+.dart_tool/
+build/
+.build/
+.gradle/
+.direnv/
+result
+result-*
+.flutter-plugins-dependencies
+*.iml
+ephemeral/
+local.properties
