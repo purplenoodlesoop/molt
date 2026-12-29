@@ -1,6 +1,13 @@
 # A sandboxed app updates itself on this Mac: build 1 finds build 2, puts it in
 # its own place and is opened again as build 2. Older and forged releases that
 # are offered next change nothing.
+#
+# macOS guards every app bundle that has been signed and opened, so this script
+# never changes one: each build comes from a tree of its own and is signed by
+# Xcode as its last step, and what gets spoilt is an archive.
+#
+# With MOLT_TEST_IDENTITY, a certificate's hash, and MOLT_TEST_TEAM, its team, the
+# builds are signed with it instead of ad hoc.
 
 work="$(mktemp -d /private/tmp/molt.XXXXXX)"
 app="$work/installed/notes.app"
@@ -25,31 +32,32 @@ installed() {
   /usr/bin/plutil -extract CFBundleVersion raw "$app/Contents/Info.plist"
 }
 
-(cd example && "$FLUTTER_ROOT/bin/flutter" build macos --release \
-  --dart-define=EAGER=true --dart-define=FEED="http://127.0.0.1:$port/update-macos.txt")
-built="$PWD/example/build/macos/Build/Products/Release/notes.app"
-test -x "$built/Contents/XPCServices/org.example.notes.molt.xpc/Contents/MacOS/installer"
-
-pin="$(molt keys "$work/keys")"
+mkdir -p "$work/installed" "$work/releases" "$feed" "$stage"
+FLUTTER_XCODE_MOLT_KEY="$(molt keys "$work/keys")"
+export FLUTTER_XCODE_MOLT_KEY
 molt keys "$work/others" >/dev/null
-mkdir -p "$work/installed" "$feed" "$stage"
+if [ -n "${MOLT_TEST_TEAM:-}" ]; then
+  export FLUTTER_XCODE_DEVELOPMENT_TEAM="$MOLT_TEST_TEAM"
+  export FLUTTER_XCODE_CODE_SIGN_IDENTITY="${MOLT_TEST_IDENTITY:?}"
+  export FLUTTER_XCODE_CODE_SIGN_STYLE=Manual
+  export FLUTTER_XCODE_ENABLE_HARDENED_RUNTIME=YES
+fi
 
-# build NUMBER DESTINATION
-build() {
-  /usr/bin/ditto "$built" "$2"
-  /usr/bin/plutil -replace CFBundleVersion -string "$1" "$2/Contents/Info.plist"
-  /usr/bin/plutil -replace MoltKey -string "$pin" "$2/Contents/Info.plist"
-  /usr/bin/codesign --force --sign - \
-    --preserve-metadata=identifier,entitlements,flags "$2" 2>/dev/null
-}
+for build in 1 2 3; do
+  tree="$work/trees/$build"
+  mkdir -p "$tree"
+  git ls-files -z | tar --null -T - -cf - | tar -xf - -C "$tree"
+  (cd "$tree/example" && "$FLUTTER_ROOT/bin/flutter" build macos --release \
+    --build-number="$build" --dart-define=EAGER=true \
+    --dart-define=FEED="http://127.0.0.1:$port/update-macos.txt")
+  /usr/bin/ditto -c -k --keepParent \
+    "$tree/example/build/macos/Build/Products/Release/notes.app" "$work/releases/$build.zip"
+done
 
 # prepare KEYS NUMBER: makes a release that nobody can see yet, so that it can be
 # spoilt before the app finds it.
 prepare() {
-  rm -rf "$work/next"
-  build "$2" "$work/next/notes.app"
-  rm -f "$stage/notes.zip"
-  /usr/bin/ditto -c -k --keepParent "$work/next/notes.app" "$stage/notes.zip"
+  cp "$work/releases/$2.zip" "$stage/notes.zip"
   molt sign "$1" org.example.notes macos "$2" "1.$2" "$stage/notes.zip" >/dev/null
 }
 
@@ -60,26 +68,26 @@ publish() {
   mv "$work/document" "$feed/update-macos.txt"
 }
 
-build 1 "$app"
+/usr/bin/ditto -x -k "$work/releases/1.zip" "$work/installed"
 prepare "$work/keys" 2
 publish
 python3 -m http.server "$port" --bind 127.0.0.1 --directory "$feed" 2>"$work/requests" &
 server=$!
 
 /usr/bin/open -g "$app"
-for _ in $(seq 300); do
+for _ in $(seq 60); do
   first="$(running)"
   [ -z "$first" ] || break
-  sleep 0.1
+  sleep 0.5
 done
 echo "build $(installed) runs as $first"
 
-for _ in $(seq 600); do
+for _ in $(seq 120); do
   second="$(running)"
   if [ "$(installed)" = 2 ] && [ -n "$second" ] && [ "$second" != "$first" ]; then
     break
   fi
-  sleep 0.1
+  sleep 0.5
 done
 [ "$(installed)" = 2 ] || { echo "still build $(installed)" >&2; exit 1; }
 [ -n "$second" ] && [ "$second" != "$first" ] || { echo "it was not opened again" >&2; exit 1; }
@@ -91,9 +99,9 @@ echo "build 2 runs as $second"
 stays() {
   publish
   before="$(grep -c update-macos.txt "$work/requests")"
-  for _ in $(seq 300); do
+  for _ in $(seq 60); do
     [ "$(grep -c update-macos.txt "$work/requests")" -lt $((before + 2)) ] || break
-    sleep 0.1
+    sleep 0.5
   done
   sleep 2
   if [ "$(installed)" != 2 ] || [ "$(running)" != "$second" ]; then
@@ -120,9 +128,9 @@ stays "a document changed after it was signed"
 
 prepare "$work/keys" 3
 publish
-for _ in $(seq 600); do
+for _ in $(seq 120); do
   [ "$(installed)" != 3 ] || break
-  sleep 0.1
+  sleep 0.5
 done
 [ "$(installed)" = 3 ] || { echo "a good release after bad ones was not installed" >&2; exit 1; }
 echo "build 3 is installed after all"

@@ -77,6 +77,7 @@ It prints the pin, 64 characters. Keep the directory where releases are signed, 
 
 - The Mac needs macOS 26 to check ML-DSA-65. On an older one every release is refused.
 - The app has to be where its user may write, as in `/Applications` for an administrator.
+- macOS lets only a program of the same team change a notarised app that has been opened; others need the App Management permission. The installer is signed with the app's own certificate, so sign releases with one.
 - Android asks the owner to allow the app to install apps, once, and may ask again for each update. From Android 12 it can do without the second question.
 
 ## Tests
@@ -86,5 +87,6 @@ nix flake check              # the Android verifier against documents signed on 
 nix run .#test-dart          # finding, downloading, waiting, failing
 nix run .#test-installer     # the Mac's installer and all it refuses
 nix run .#test-mac           # a sandboxed app updates itself on this Mac
+                             # MOLT_TEST_IDENTITY and MOLT_TEST_TEAM sign it with a certificate
 nix run .#test-android -- emulator-5554
 ```
