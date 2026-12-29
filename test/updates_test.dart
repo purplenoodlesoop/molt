@@ -27,13 +27,21 @@ class _Native {
         case "install":
           final given = call.arguments as Map<Object?, Object?>;
           installed.add(File("${given["path"]}").readAsStringSync());
-          return _refuses ? throw PlatformException(code: "refused") : _agreed;
+          silently.add(given["silently"] == true);
+          return switch (_fails) {
+            final code? => throw PlatformException(code: code),
+            null => _agreed,
+          };
         case "restart":
           _restarts++;
           return null;
         case "idle":
           _asked++;
           return idle;
+        case "silence":
+          return silence.name;
+        case "livesOn":
+          return _livesOn;
         default:
           throw MissingPluginException();
       }
@@ -57,17 +65,25 @@ class _Native {
         : null;
   }
 
-  /// The system says that there is a way to the network again.
-  static Future<void> networkReturns() => _messenger.handlePlatformMessage(
+  static Future<void> tells(News news) => _messenger.handlePlatformMessage(
     _channel.name,
-    _channel.codec.encodeMethodCall(const MethodCall("network")),
+    _channel.codec.encodeMethodCall(MethodCall(news.name)),
     (_) {},
   );
 
+  /// The owner goes to another app.
+  Future<void> leavesTheFront() {
+    silence = Silence.now;
+    return tells(News.silence);
+  }
+
   final installed = <String>[];
+  final silently = <bool>[];
   var _restarts = 0;
   var _asked = 0;
-  var _refuses = false;
+  String? _fails;
+  var _livesOn = false;
+  Silence silence = Silence.never;
   var _agreed = true;
   double? idle = 0;
 }
@@ -134,6 +150,10 @@ class _Said extends Feed {
   _Said() : super(push: Uri(), files: Uri());
 
   final _all = StreamController<Uint8List?>.broadcast();
+  final downloads = <int>[];
+
+  /// Holds each download back until it is there.
+  Future<void>? _slowness;
 
   void say(int build) => _all.add(utf8.encode(_signed(build)));
 
@@ -141,9 +161,11 @@ class _Said extends Feed {
   Stream<Uint8List?> listen() => _all.stream;
 
   @override
-  Stream<double> download(Release release, File to) {
+  Stream<double> download(Release release, File to) async* {
+    downloads.add(release.build);
+    await _slowness;
     to.writeAsStringSync(_archive(release.build));
-    return Stream.value(1);
+    yield 1;
   }
 }
 
@@ -182,6 +204,18 @@ Future<Update> _until(Scope scope, bool Function(Update) wanted) async {
 
 bool Function(Update) _offers(int build) =>
     (update) => update is Available && update.release.build == build;
+
+const _leave = [
+  AppLifecycleState.inactive,
+  AppLifecycleState.hidden,
+  AppLifecycleState.paused,
+];
+
+const _comeBack = [
+  AppLifecycleState.hidden,
+  AppLifecycleState.inactive,
+  AppLifecycleState.resumed,
+];
 
 /// The files are real, and their time is not that of a widget's test.
 Future<void> _pumpUntil(WidgetTester tester, bool Function() holds) async {
@@ -235,7 +269,7 @@ void main() {
   });
 
   test("a refused install says so, and may be tried again", () async {
-    native._refuses = true;
+    native._fails = "refused";
     server.publish(_signed(2));
     final scope = _open(server.feed);
     await _until(scope, _offers(2));
@@ -243,7 +277,7 @@ void main() {
     final failed = scope.read(update);
     expect((failed as Failed).error, isA<Refused>());
     expect(native._restarts, 0);
-    native._refuses = false;
+    native._fails = null;
     await updateWanted(scope).settled;
     expect(native._restarts, 1);
   });
@@ -281,7 +315,7 @@ void main() {
     final later = await _Server.start(port: port);
     later.publish(_signed(2));
     final asked = Stopwatch()..start();
-    await _Native.networkReturns();
+    await _Native.tells(News.network);
     await _until(scope, _offers(2));
     expect(asked.elapsed, lessThan(const Duration(milliseconds: 900)));
   });
@@ -307,18 +341,10 @@ void main() {
     final scope = _start(feed);
     await tester.pump();
     expect(feed._all.hasListener, isTrue);
-    [
-      AppLifecycleState.inactive,
-      AppLifecycleState.hidden,
-      AppLifecycleState.paused,
-    ].forEach(tester.binding.handleAppLifecycleStateChanged);
+    _leave.forEach(tester.binding.handleAppLifecycleStateChanged);
     await tester.pump();
     expect(feed._all.hasListener, isFalse);
-    [
-      AppLifecycleState.hidden,
-      AppLifecycleState.inactive,
-      AppLifecycleState.resumed,
-    ].forEach(tester.binding.handleAppLifecycleStateChanged);
+    _comeBack.forEach(tester.binding.handleAppLifecycleStateChanged);
     await tester.pump();
     expect(feed._all.hasListener, isTrue);
     scope.dispose();
@@ -370,5 +396,149 @@ void main() {
     await _pumpUntil(tester, () => scope.read(update) is Available);
     scope.dispose();
     await tester.pump(Installer.awayAfter);
+  });
+
+  testWidgets("an app that a service keeps running keeps its line in the "
+      "background", (tester) async {
+    native._livesOn = true;
+    final feed = _Said();
+    final scope = _start(feed);
+    await tester.pump();
+    _leave.forEach(tester.binding.handleAppLifecycleStateChanged);
+    await tester.pump();
+    expect(feed._all.hasListener, isTrue);
+    _comeBack.forEach(tester.binding.handleAppLifecycleStateChanged);
+    scope.dispose();
+    await tester.pump();
+  });
+
+  group("where the system installs silently", () {
+    late _Said feed;
+    late Scope scope;
+
+    /// Within the test, whose clock the store is to go by.
+    void begin(Silence silence, {String? fails}) {
+      native
+        ..idle = null
+        ..silence = silence
+        .._fails = fails;
+      feed = _Said();
+      scope = _start(feed);
+    }
+
+    /// Every wait of the store ends, so that the test may.
+    Future<void> end(WidgetTester tester) async {
+      scope.dispose();
+      await tester.pump(Installer.awayAfter);
+    }
+
+    Future<void> settle(WidgetTester tester) => tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+
+    /// It is on offer, and nothing goes on behind that.
+    Future<void> isOffered(WidgetTester tester) => _pumpUntil(
+      tester,
+      () => scope.read(update) is Available && feed.downloads.isNotEmpty,
+    );
+
+    testWidgets("a release is fetched at once and goes in when the owner "
+        "leaves the app, not before", (tester) async {
+      begin(Silence.later);
+      feed.say(2);
+      await isOffered(tester);
+      await tester.pump(const Duration(hours: 1));
+      await settle(tester);
+      expect(native.installed, isEmpty);
+      await native.leavesTheFront();
+      await _pumpUntil(tester, () => native.installed.isNotEmpty);
+      expect(native.silently, [true]);
+      expect(feed.downloads, [2]);
+      await end(tester);
+    });
+
+    testWidgets("an app that is busy is not replaced behind the owner's back "
+        "either", (tester) async {
+      begin(Silence.later);
+      _busy(scope);
+      feed.say(2);
+      await isOffered(tester);
+      await native.leavesTheFront();
+      await settle(tester);
+      await tester.pump();
+      expect(native.installed, isEmpty);
+      _done(scope);
+      await _pumpUntil(tester, () => native.installed.isNotEmpty);
+      expect(feed.downloads, [2]);
+      await end(tester);
+    });
+
+    testWidgets("what the system asks about waits for the owner, and is not "
+        "fetched again", (tester) async {
+      begin(Silence.now, fails: "yes");
+      feed.say(2);
+      await _pumpUntil(tester, () => native.installed.isNotEmpty);
+      await isOffered(tester);
+      for (var hour = 0; hour < 3; hour++) {
+        await native.leavesTheFront();
+        await settle(tester);
+        await tester.pump(const Duration(hours: 1));
+      }
+      expect(native.installed, hasLength(1));
+      native._fails = null;
+      updateWanted(scope);
+      await _pumpUntil(tester, () => native.installed.length == 2);
+      expect(native.silently, [true, false]);
+      expect(feed.downloads, [2]);
+      await end(tester);
+    });
+
+    testWidgets("one that failed is tried again after ten minutes, not each "
+        "time that the owner leaves", (tester) async {
+      begin(Silence.now, fails: "failed");
+      feed.say(2);
+      await _pumpUntil(tester, () => scope.read(update) is Failed);
+      await native.leavesTheFront();
+      await settle(tester);
+      await tester.pump(const Duration(minutes: 9));
+      expect(native.installed, hasLength(1));
+      await tester.pump(const Duration(minutes: 1));
+      await _pumpUntil(tester, () => native.installed.length == 2);
+      expect(feed.downloads, [2]);
+      await _pumpUntil(tester, () => scope.read(update) is Failed);
+      await end(tester);
+    });
+
+    testWidgets("a refused one waits for another release", (tester) async {
+      begin(Silence.now, fails: "refused");
+      feed.say(2);
+      await _pumpUntil(tester, () => scope.read(update) is Failed);
+      await native.leavesTheFront();
+      await settle(tester);
+      await tester.pump(const Duration(hours: 1));
+      expect(native.installed, hasLength(1));
+      native._fails = null;
+      feed.say(3);
+      await _pumpUntil(tester, () => native.installed.length == 2);
+      expect(native.installed.last, _archive(3));
+      await end(tester);
+    });
+
+    testWidgets("who asks for it during the download gets it in front", (
+      tester,
+    ) async {
+      begin(Silence.later);
+      final slow = Completer<void>();
+      feed
+        .._slowness = slow.future
+        ..say(2);
+      await _pumpUntil(tester, () => scope.read(update) is Fetching);
+      updateWanted(scope);
+      slow.complete();
+      await _pumpUntil(tester, () => native.installed.isNotEmpty);
+      expect(native.silently, [false]);
+      expect(feed.downloads, [2]);
+      await end(tester);
+    });
   });
 }

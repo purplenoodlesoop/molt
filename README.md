@@ -2,7 +2,7 @@
 
 An app replaces itself with a newer release that its owner signed. For Flutter apps on the Mac and on Android.
 
-While an app is open it listens to a small push service, which tells it of a new release the moment that one is published: a signed document that names a file. The app checks the document, downloads the file, checks that too, and installs it. On the Mac the app is replaced and opened again without anyone doing anything, in or out of the App Sandbox. On Android it goes to the package installer.
+While an app is open it listens to a small push service, which tells it of a new release the moment that one is published: a signed document that names a file. The app checks the document, downloads the file, checks that too, and installs it. On the Mac the app is replaced and opened again without anyone doing anything, in or out of the App Sandbox. On Android 12 and later it is replaced without a question once its owner no longer looks at it; before that, Android's package installer asks.
 
 ## What holds, whatever the server does
 
@@ -50,13 +50,15 @@ It prints the pin, 64 characters. Keep the directory where releases are signed, 
    })
    ```
 
-   `context.state(update)` says where things stand, and `updateWanted` installs what is there. On the Mac that also happens by itself once nobody has touched it for ten minutes. An app that must not be cut off in the middle of something overrides `updateFree` with a `Store<bool>` that is false for as long as that lasts. On Android it waits for `updateWanted`, because an install closes the app.
+   `context.state(update)` says where things stand, and `updateWanted` installs what is there. On the Mac that also happens by itself once nobody has touched it for ten minutes, and on Android 12 and later as soon as the app is not in front. An app that must not be cut off in the middle of something overrides `updateFree` with a `Store<bool>` that is false for as long as that lasts.
 
 3. Android, inside `<application>` of the manifest:
 
    ```xml
    <meta-data android:name="molt.key" android:value="THE PIN"/>
    ```
+
+   An app that does something in the background has a little more to do: see [Android](#android).
 
 4. Mac, in `Info.plist`, `MoltKey` with the pin; and at the end of the script phase that runs `macos_assemble.sh embed`:
 
@@ -95,11 +97,49 @@ It opens one connection to the push service and keeps it. The service answers wi
 - When the connection breaks, the app opens it again after about two seconds, and after twice as long each further time, up to five minutes, less a part by chance so that not all apps return at once. It does not wait when the system says that the network is back or the Mac has woken, or when the app comes to the front.
 - The service sends an empty line every 30 seconds, because a proxy such as Cloudflare's ends a connection that is silent for about 100. An app that hears nothing for 75 seconds takes the connection for dead.
 - With a release at hand, an app on the Mac asks the system how long nobody has touched it and sleeps for what is left of the ten minutes. If somebody was there meanwhile it sleeps once more, which makes one question in ten minutes at most, and none without a release.
-- An install that failed or that the app put off is tried again after ten minutes. One that was refused waits for another release.
+- An install that failed or that the app put off is tried again after ten minutes. One that was refused, or that Android wants a yes for, waits for another release or for `updateWanted`.
 
-On Android the connection is closed while the app is in the background, where it could only cost battery.
+On Android the connection is closed while the app is in the background, where it could only cost battery, unless a foreground service keeps the app running there.
 
 The connection is an HTTP response that does not end, in the form of [server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html). News go in one direction only, so a WebSocket would add nothing, and proxies pass this type on without holding it back, over HTTP/1.1 and HTTP/2 alike. `curl -N` shows it.
+
+## Android
+
+From Android 12 on, a release is downloaded and checked as soon as the app hears of it, and handed to Android without a question as soon as no activity of the app is started and `updateFree` allows it. Never before: the owner is not interrupted while they look at the app. An app that is only opened now and then hears of the release when it opens and gets it when the owner leaves it.
+
+Three things are left to Android:
+
+- The owner has to allow the app to install apps, once. Until then a release waits for `updateWanted`, and Android asks on that occasion.
+- It may insist on a question, for example where another installer owns the app or where the app targets an old version of Android. molt finds that out by trying once for each release, shows nothing, and leaves the release for `updateWanted`.
+- It may freeze an app in the background within seconds. A download that is not complete by then goes on when the app is used again, or begins anew.
+
+On Android 11 and older a release always waits for `updateWanted`, and Android asks each time.
+
+### What ran in the background
+
+An install ends the app with everything in it, and Android does not open it again. Whatever has to go on, such as a tunnel or a connection, the app has to start again itself. Android tells the new version that it is there, and lets it start a foreground service at that moment although nobody opened it:
+
+```xml
+<receiver android:name=".Replaced" android:exported="false">
+  <intent-filter>
+    <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+  </intent-filter>
+</receiver>
+```
+
+```kotlin
+class Replaced : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED && wasRunning(context)) {
+            context.startForegroundService(Intent(context, Tunnel::class.java))
+        }
+    }
+}
+```
+
+`wasRunning` is the app's own: keep on disk whether the owner had it on. A `VpnService` needs no new consent. What such a service does in Dart needs a Flutter engine of its own, since there is no activity. A package that runs Dart in a service may have all of this already: [flutter_foreground_task](https://pub.dev/packages/flutter_foreground_task) does it with `autoRunOnMyPackageReplaced: true`.
+
+An app that lives in such a service for days, with no activity, hears of releases only if the Dart in the service binds `update` as well, after `WidgetsFlutterBinding.ensureInitialized()`. Bind it in both places: where both run, one of them alone downloads and installs.
 
 ## Running the push service
 
@@ -133,7 +173,7 @@ When a release brings new keys, change the pin once the apps have that release. 
 - The Mac needs macOS 26 to check ML-DSA-65. On an older one every release is refused.
 - The app has to be where its user may write, as in `/Applications` for an administrator.
 - macOS lets only a program of the same team change a notarised app that has been opened; others need the App Management permission. The installer is signed with the app's own certificate, so sign releases with one.
-- Android asks the owner to allow the app to install apps, once, and may ask again for each update. From Android 12 it can do without the second question.
+- Android asks the owner to allow the app to install apps, once. Up to Android 11 it asks again for each update.
 
 ## Tests
 
@@ -142,7 +182,7 @@ nix flake check              # the push service and its module; listening, waiti
 nix run .#test-installer     # the Mac's installer and all it refuses
 nix run .#test-mac           # a sandboxed app hears of a release and updates itself on this Mac
                              # MOLT_TEST_IDENTITY and MOLT_TEST_TEAM sign it with a certificate
-nix run .#test-android -- emulator-5554
+nix run .#test-android -- emulator-5554   # on Android 12 or later: nobody touches it
 ```
 
 ## Licence

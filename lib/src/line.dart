@@ -21,6 +21,9 @@ final told = Event<Uint8List>();
 /// The push service does not know this app.
 final unknown = Event<NotServed>();
 
+/// [Installer.silence] may be another one now.
+final silenceChanged = Event<void>();
+
 final _opened = Event<int>();
 final _heard = Event<void>();
 final _broke = Event<Object>();
@@ -31,7 +34,7 @@ final _paused = Event<void>();
 /// The line to the push service. It is open whenever it can be: when it breaks
 /// it is opened again after a wait that grows, and at once when the network
 /// returns or the app comes to the front. While a phone has the app in the
-/// background, where nothing can be installed, there is none.
+/// background there is none, unless a service keeps the app running there.
 final line = Store<Line>.accum((ctx) {
   Line open(int failures) {
     final now = DateTime.now();
@@ -76,7 +79,12 @@ final line = Store<Line>.accum((ctx) {
     onPause: () => _paused(ctx),
   );
   final installer = updateInstaller(ctx)
-    ..onNetwork(() => _networkReturned(ctx));
+    ..onNews(
+      (news) => switch (news) {
+        News.network => _networkReturned(ctx),
+        News.silence => silenceChanged(ctx),
+      },
+    );
   ctx
     ..on(
       _opened,
@@ -108,13 +116,19 @@ final line = Store<Line>.accum((ctx) {
     ..on(
       _resumed,
     ).set((_) => reopen(ifSilentFor: _suspicious, ifOpenFor: _always))
-    ..on(_paused).set((_) {
-      ctx.current._end();
-      return const Away._();
+    ..on(_paused).restart((_) async* {
+      final livesOn = await installer.livesOn();
+      final state = WidgetsBinding.instance.lifecycleState;
+      if (!livesOn && state == AppLifecycleState.paused) {
+        yield (now) {
+          now._end();
+          return const Away._();
+        };
+      }
     })
     ..on(ctx.dispose).run((_) {
       lifecycle.dispose();
-      installer.onNetwork(null);
+      installer.onNews(null);
       ctx.current._end();
     });
   return open(0);

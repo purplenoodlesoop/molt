@@ -53,6 +53,11 @@ public final class MoltPlugin: NSObject, FlutterPlugin {
     case "restart":
       result(nil)
       DispatchQueue.main.async { NSApp.terminate(nil) }
+    // A Mac has no such thing: there it goes by how long nobody has touched it.
+    case "silence":
+      result("never")
+    case "livesOn":
+      result(false)
     case "idle":
       let anything = CGEventType(rawValue: ~0)!
       result(CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anything))

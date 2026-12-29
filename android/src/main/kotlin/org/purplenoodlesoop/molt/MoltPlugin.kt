@@ -1,6 +1,7 @@
 package org.purplenoodlesoop.molt
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
@@ -24,6 +25,7 @@ class MoltPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandler
     private var activity: Activity? = null
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
+    private val insisted by lazy { Insisted(context) }
 
     /** There is a way to the network again, or another one than before. */
     private val network = object : ConnectivityManager.NetworkCallback() {
@@ -37,9 +39,11 @@ class MoltPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandler
         channel = MethodChannel(binding.binaryMessenger, "molt")
         channel.setMethodCallHandler(this)
         connectivity().registerDefaultNetworkCallback(network)
+        clean(context)
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        Runs.end(this)
         connectivity().unregisterNetworkCallback(network)
         channel.setMethodCallHandler(null)
         worker.shutdown()
@@ -61,9 +65,11 @@ class MoltPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandler
                 try {
                     val apk = File(requireNotNull(call.argument<String>("path")))
                     val release = read(requireNotNull(call.argument<ByteArray>("document")))
+                    val silently = call.argument<Boolean>("silently") == true
                     check(release, apk)
-                    Installation(context, { activity }) { outcome ->
+                    Installation(context, silently, { activity }) { outcome ->
                         main.post {
+                            if (outcome.exceptionOrNull() is NeedsYes) insisted.keep(release.build)
                             outcome.fold(result::success) { fail(result, it) }
                         }
                     }.start(release, apk)
@@ -71,10 +77,28 @@ class MoltPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandler
                     main.post { fail(result, error) }
                 }
             }
+            "silence" -> result.success(silence((call.arguments as Number).toLong()))
+            "livesOn" -> result.success(livesOn())
             "restart", "idle" -> result.success(null)
             else -> result.notImplemented()
         }
     }
+
+    /** The app left the front, or this run is the first one now. */
+    internal fun silenceChanged() = channel.invokeMethod("silence", null)
+
+    private fun silence(build: Long) = when {
+        !context.mayInstallSilently() || build in insisted || !Runs.isFirst(this) -> "never"
+        Runs.inFront -> "later"
+        else -> "now"
+    }
+
+    /** Android tells an app of its own services alone. */
+    @Suppress("DEPRECATION")
+    private fun livesOn(): Boolean =
+        context.getSystemService(ActivityManager::class.java)
+            .getRunningServices(Int.MAX_VALUE)
+            .any { it.foreground && it.service.packageName == context.packageName }
 
     private fun answer(result: MethodChannel.Result, work: () -> Any?) = worker.execute {
         val outcome = runCatching(work)
@@ -83,10 +107,10 @@ class MoltPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandler
 
     private fun fail(result: MethodChannel.Result, error: Throwable) {
         Log.w(TAG, "$error")
-        if (error is Refused) {
-            result.error("refused", "refused", null)
-        } else {
-            result.error("failed", error.message ?: "$error", null)
+        when (error) {
+            is Refused -> result.error("refused", "refused", null)
+            is NeedsYes -> result.error("yes", error.message, null)
+            else -> result.error("failed", error.message ?: "$error", null)
         }
     }
 
@@ -150,5 +174,14 @@ class MoltPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandler
 
     private companion object {
         const val TAG = "molt"
+        private var isCleaned = false
+
+        /** What an earlier process downloaded and did not live to delete. */
+        fun clean(context: Context) {
+            if (isCleaned) return
+            isCleaned = true
+            context.codeCacheDir.listFiles { file -> file.name.startsWith("molt-") }
+                ?.forEach { it.deleteRecursively() }
+        }
     }
 }

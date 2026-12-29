@@ -14,6 +14,34 @@ class Refused implements Exception {
       "signed with this app's key.";
 }
 
+/// The system does not install this release without the owner's yes.
+class NeedsYes implements Exception {
+  const NeedsYes();
+
+  @override
+  String toString() => "The system wants the owner to agree to this update.";
+}
+
+/// Whether the system would put a release in this app's place with nobody
+/// asked and nobody interrupted.
+enum Silence {
+  /// Not here: the owner has to ask for it, or to be away from their machine.
+  never,
+
+  /// Once the app is no longer in front.
+  later,
+  now,
+}
+
+/// What the native half tells of by itself.
+enum News {
+  /// The system has a way to the network again, or another one than before.
+  network,
+
+  /// [Installer.silence] may be another one now.
+  silence,
+}
+
 /// The native half: it alone decides what is signed, what is newer and what is
 /// put in the app's place.
 class Installer {
@@ -50,23 +78,42 @@ class Installer {
 
   /// Checks everything again, then puts the new app in this one's place. False
   /// when the owner said no to Android's question.
-  Future<bool> install(Uint8List document, File file) async {
+  Future<bool> install(Uint8List document, File file) =>
+      _install(document, file, silently: false);
+
+  /// The same without a question and never while the app is in front: false
+  /// when it came to the front meanwhile. Throws [NeedsYes] when the system
+  /// insists on its question, which is then not shown.
+  Future<bool> installSilently(Uint8List document, File file) =>
+      _install(document, file, silently: true);
+
+  Future<bool> _install(
+    Uint8List document,
+    File file, {
+    required bool silently,
+  }) async {
     try {
       final done = await _channel.invokeMethod<bool>("install", {
         "document": document,
         "path": file.path,
+        "silently": silently,
       });
       return done ?? false;
     } on PlatformException catch (error) {
-      throw error.code == "refused" ? const Refused() : error;
+      throw switch (error.code) {
+        "refused" => const Refused(),
+        "yes" => const NeedsYes(),
+        _ => error,
+      };
     }
   }
 
-  /// Quits, so that the new app opens. Android does both by itself.
+  /// Quits, so that the new app opens. Android does the first by itself, and
+  /// does not do the second.
   Future<void> restart() => _channel.invokeMethod<void>("restart");
 
-  /// How long nobody has touched the machine. Null on a phone, where an install
-  /// closes the app and nothing opens it again, so that it is never unattended.
+  /// How long nobody has touched the machine. Null on a phone, which goes by
+  /// [silence] instead.
   Future<Duration?> idle() async {
     final seconds = await _channel.invokeMethod<double>("idle");
     return seconds == null
@@ -79,14 +126,25 @@ class Installer {
     return idle != null && idle >= awayAfter;
   }
 
-  /// Calls [returned] whenever the system has a way to the network again, or
-  /// another one than before.
-  void onNetwork(void Function()? returned) => _channel.setMethodCallHandler(
-    returned == null
+  /// Whether [release] could be installed silently. Where an app's Dart runs
+  /// more than once, as in its activity and in a service, only one of them is
+  /// told anything but never, so that a release is downloaded once.
+  Future<Silence> silence(Release release) async {
+    final said = await _channel.invokeMethod<String>("silence", release.build);
+    return Silence.values.asNameMap()[said] ?? Silence.never;
+  }
+
+  /// Whether the app goes on running when it leaves the front, because it has a
+  /// foreground service.
+  Future<bool> livesOn() async =>
+      await _channel.invokeMethod<bool>("livesOn") ?? false;
+
+  void onNews(void Function(News)? heard) => _channel.setMethodCallHandler(
+    heard == null
         ? null
         : (call) async {
-            if (call.method == "network") {
-              returned();
+            if (News.values.asNameMap()[call.method] case final news?) {
+              heard(news);
             }
           },
   );
