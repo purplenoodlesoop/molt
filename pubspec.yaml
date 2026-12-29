@@ -1,6 +1,6 @@
 name: molt
 description: An app replaces itself with a newer release that its owner signed, on the Mac and on Android.
-version: 0.2.0
+version: 0.3.0
 publish_to: none
 
 environment:
