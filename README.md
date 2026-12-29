@@ -33,7 +33,7 @@ It prints the pin, 64 characters. Keep the directory where releases are signed, 
 
    ```yaml
    molt:
-     git: git@example.org:molt.git
+     git: https://github.com/purplenoodlesoop/molt.git
    ```
 
 2. Bind the store in the root scope, and say where the releases are:
@@ -90,3 +90,7 @@ nix run .#test-mac           # a sandboxed app updates itself on this Mac
                              # MOLT_TEST_IDENTITY and MOLT_TEST_TEAM sign it with a certificate
 nix run .#test-android -- emulator-5554
 ```
+
+## Licence
+
+[MIT](LICENSE)
