@@ -1,6 +1,6 @@
 { pkgs, ... }:
 {
-  flake.packages.molt = pkgs.writeShellApplication {
+  molt = pkgs.writeShellApplication {
     name = "molt";
     runtimeInputs = with pkgs; [
       coreutils

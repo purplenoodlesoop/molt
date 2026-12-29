@@ -63,7 +63,13 @@ It prints the pin, 64 characters. Keep the directory where releases are signed, 
 
    A sandboxed app also needs `com.apple.security.network.client`. `CFBundleVersion` has to be a whole number.
 
-5. In the release task, after the APK or the zipped `.app` (`ditto -c -k --keepParent`) is built and signed as ever:
+5. For people who download the Mac app with a browser, let Apple notarize it. This signs it with your Developer ID through the account Xcode knows, and works for any `.app`:
+
+   ```sh
+   molt notarize build/notes.app YOURTEAMID dist/notes-macos.zip
+   ```
+
+6. In the release task, after the APK or the zipped `.app` (`ditto -c -k --keepParent`) is built and signed as ever:
 
    ```sh
    molt sign "$MOLT_KEYS" org.example.notes macos "$build" "$version" dist/notes-macos.zip
@@ -83,8 +89,7 @@ It prints the pin, 64 characters. Keep the directory where releases are signed, 
 ## Tests
 
 ```sh
-nix flake check              # the Android verifier against documents signed on the spot
-nix run .#test-dart          # finding, downloading, waiting, failing
+nix flake check              # finding, downloading, waiting, failing; Android's verifier on fresh documents
 nix run .#test-installer     # the Mac's installer and all it refuses
 nix run .#test-mac           # a sandboxed app updates itself on this Mac
                              # MOLT_TEST_IDENTITY and MOLT_TEST_TEAM sign it with a certificate
