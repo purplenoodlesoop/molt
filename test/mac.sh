@@ -20,14 +20,18 @@ running() {
   pgrep -f "^$place/Contents/MacOS/notes" || true
 }
 
+# shellcheck source=test/ending.sh
+. test/ending.sh
+
 finish() {
-  for process in $(running); do
-    kill "$process" 2>/dev/null || true
-  done
+  trap '' INT TERM HUP
   stop_services
+  end_app "$place" || { echo "$work is left, since it is in use" >&2; exit 1; }
   rm -rf "$work"
 }
 trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 installed() {
   /usr/bin/plutil -extract CFBundleVersion raw "$place/Contents/Info.plist"
