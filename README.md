@@ -182,7 +182,7 @@ nix flake check              # the push service and its module; listening, waiti
 nix run .#test-installer     # the Mac's installer and all it refuses
 nix run .#test-mac           # a sandboxed app hears of a release and updates itself on this Mac
                              # MOLT_TEST_IDENTITY and MOLT_TEST_TEAM sign it with a certificate
-nix run .#test-android -- emulator-5554   # on Android 12 or later: nobody touches it
+nix run .#test-android -- emulator-5554   # with nobody touching it from Android 12 on
 ```
 
 ## Licence

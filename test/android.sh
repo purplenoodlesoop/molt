@@ -1,8 +1,8 @@
-# The example app updates itself in a running emulator with Android 12 or later,
-# and nobody touches it: a release is fetched while the app is in front, goes in
-# once it is not, and the app's service runs again after it. Older and forged
-# releases that a hostile service tells it of change nothing, and where Android
-# wants the owner's yes it waits for them.
+# The example app updates itself in a running emulator, and from Android 12 on
+# nobody touches it: a release is fetched while the app is in front, goes in once
+# it is not, and the app's service runs again after it. Older and forged releases
+# that a hostile service tells it of change nothing, and where Android wants the
+# owner's yes, as Android 11 always does, it waits for them.
 
 work="$(mktemp -d)"
 app=org.example.notes
@@ -50,7 +50,7 @@ leave() {
 }
 
 in_front() {
-  "${phone[@]}" shell dumpsys activity activities | grep 'topResumedActivity=' | head -1
+  "${phone[@]}" shell dumpsys activity activities | grep -E ' (top)?ResumedActivity[=:]' | head -1
 }
 
 fetched() {
@@ -84,6 +84,19 @@ remains() {
   echo "still build $1: $2"
 }
 
+# is_asked: a tap brings up Android's question.
+is_asked() {
+  case "$(in_front)" in *"$app"*) ;; *) fail "a question came unasked: $(in_front)" ;; esac
+  "${phone[@]}" shell input tap 500 1000
+  local since=$SECONDS
+  until in_front | grep -q packageinstaller; do
+    [ $((SECONDS - since)) -lt 20 ] || fail "no question came: $(in_front)"
+    sleep 0.2
+  done
+  echo "whoever taps is asked"
+}
+
+android="$("${phone[@]}" shell getprop ro.build.version.sdk)"
 serve_files
 serve_push
 "${phone[@]}" install -r "$work/releases/1.apk" >/dev/null
@@ -93,6 +106,16 @@ open
 sleep 5
 prepare "$work/keys" 2
 publish
+if [ "$android" -lt 31 ]; then
+  sleep 3
+  leave
+  remains 1 "this Android asks each time"
+  [ "$(fetched)" = 0 ] || fail "a file was fetched for nobody"
+  open
+  sleep 3
+  is_asked
+  exit
+fi
 fetches 1
 remains 1 "the owner looks at the app"
 leave
@@ -132,7 +155,9 @@ publish
 becomes 3 60
 is_kept "after an update that came in the background"
 
-# Where another installer owns the app Android asks. That is found out once.
+# Where another installer owns the app, as it can from Android 14 on, Android
+# asks. That is found out once.
+[ "$android" -ge 34 ] || exit 0
 "${phone[@]}" uninstall "$app" >/dev/null
 "${phone[@]}" push "$work/releases/3.apk" /data/local/tmp/notes.apk >/dev/null
 "${phone[@]}" shell pm install --update-ownership -i com.android.shell /data/local/tmp/notes.apk >/dev/null
@@ -154,8 +179,4 @@ for _ in 1 2 3; do
 done
 remains 3 "Android wants the owner's yes"
 [ "$(fetched)" = $((before + 1)) ] || fail "the file was fetched again"
-case "$(in_front)" in *"$app"*) ;; *) fail "a question came unasked: $(in_front)" ;; esac
-"${phone[@]}" shell input tap 500 1000
-sleep 3
-case "$(in_front)" in *packageinstaller*) ;; *) fail "no question came: $(in_front)" ;; esac
-echo "whoever taps is asked"
+is_asked
