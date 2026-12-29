@@ -11,6 +11,11 @@ molt sign DIRECTORY APP PLATFORM BUILD VERSION FILE
   PLATFORM is macos or android; BUILD is the CFBundleVersion or versionCode
   that is in FILE.
 
+molt publish DOCUMENT SERVER
+  Tell the push service at SERVER, https://updates.example.org, of the release
+  in DOCUMENT, so that every open app hears of it. FILE has to be where the
+  apps download it from by then.
+
 molt notarize APP TEAM OUT.zip
   Let Apple notarize APP, a built .app, and write it with Apple's ticket as
   OUT.zip. It is signed with the Developer ID of TEAM, whose account Xcode has
@@ -135,6 +140,15 @@ case "${1:-} $#" in
     } > "$work/document"
     mv "$work/document" "$out"
     printf '%s\n' "$out"
+    ;;
+  "publish 3")
+    [ -f "$2" ] || refuse "there is no document at $2"
+    answer="$(
+      curl --silent --show-error --max-time 60 --retry 5 --retry-connrefused \
+        --header 'content-type: text/plain' --data-binary "@$2" "${3%/}/publish"
+    )" || refuse "$3 did not answer"
+    [ "$answer" = accepted ] ||
+      refuse "$3 did not accept it: the pin it has for the app must be that of the keys, and the build newer than the last"
     ;;
   "notarize 4")
     [ -x /usr/bin/xcodebuild ] || refuse "this needs a Mac with Xcode"

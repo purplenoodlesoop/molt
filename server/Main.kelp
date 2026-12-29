@@ -1,0 +1,89 @@
+/// Tells open apps of a new release the moment that it is published.
+
+import Kept
+import Lib.Flags (Command)
+import Lib.Http.Server (Limits, Listen)
+import Lib.Ip (Endpoint, Ip)
+import Listeners (Room)
+import Release (App, Pin)
+import Service (Settings)
+import Std.File (FileError)
+import Std.Json (JsonError)
+import Std.Log (Log, LogLevel)
+import Std.Map (Map)
+import Std.Process
+import Std.Task
+import Std.Time
+
+type Options(
+  Ip host,
+  UInt16 port,
+  String apps,
+  String folder,
+  String originHeader,
+  Int listeners,
+  Int listenersFromOne
+)
+
+Command<Options> _command = Flags.commandWith(
+  "molt-push",
+  "Tells open apps of a new release the moment that it is published.",
+  (Options options) -> options,
+  (help) -> (
+    host = Flags.of("ADDRESS", "Address to listen on").or(_thisMachine),
+    port = Flags.about("Port to listen on").or(8655),
+    apps = Flags.of("FILE", "JSON object with the pin of each app, as molt pin prints it"),
+    folder = Flags.of("FOLDER", "Where the newest documents are kept"),
+    originHeader =
+      Flags.of("NAME", "Header in which the proxy says who asks").or("x-forwarded-for"),
+    listeners = Flags.about("How many may listen").or(4096),
+    listenersFromOne = Flags.about("How many may listen from one address").or(64)
+  )
+)
+
+Ip _thisMachine = match Ip.parse("127.0.0.1") {
+  Some(ip) -> ip,
+  None -> unreachable("an address")
+}
+
+main[Go, Async]() {
+  options = _command.run()
+  with Log.run(LogInfo)
+  match _serve(options) {
+    Fail.raise(error) -> abort _failed(File.errorMessage(error)),
+    Fail.raise(error) -> abort _failed(Json.errorMessage(error)),
+    Fail.raise(error) -> abort _failed(Server.errorMessage(error)),
+    else -> ()
+  }
+}
+
+_failed[Go, Log](String why) {
+  Log.error("the service cannot run", [("why", why)])
+  Process.exit(1)
+}
+
+_serve[Go, Async, Log, Fail<FileError>, Fail<JsonError>, Fail<Server.CannotListen>](
+  Options options
+) {
+  Map<App, Pin> pins = Json.decode(File.read(options.apps))
+  settings = Settings(
+    pins,
+    originHeader = options.originHeader.toLower(),
+    room = Room(inAll = options.listeners, fromOne = options.listenersFromOne),
+    silence = Time.seconds(30)
+  )
+  // Room is left for those who publish.
+  limits = Limits(
+    ...Server.usual,
+    content = Release.largest,
+    connections = options.listeners + 64,
+    grace = Time.seconds(1)
+  )
+  endpoint = Endpoint(ip = options.host, port = options.port)
+  before = Kept.all(options.folder, pins)
+  with Kept.run(options.folder)
+  with routes = Service.run(settings, before)
+  with _ = Server.serve(Plain(endpoint), limits, routes)
+  Log.info("listening", [("address", endpoint.show())])
+  Task.forever()
+}

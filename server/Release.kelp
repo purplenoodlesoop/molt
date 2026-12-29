@@ -1,0 +1,187 @@
+/// A release that its owner signed twice, with Ed25519 and with ML-DSA-65, as `molt sign` writes it.
+/// The apps read it by the same rules and trust nobody else's reading, so that what stands here
+/// only keeps strangers from filling the service with something else.
+
+import Lib.Base64
+import Lib.Ed25519
+import Lib.Hash
+import Lib.Hex
+import Lib.MlDsa
+import Lib.Regex (Characters, Pattern)
+import Std.Bytes (Bytes)
+import Std.Int
+import Std.Map (Map)
+
+/// The name of an app, `org.example.notes`.
+opaque type App(String name)
+
+type Platform = Macos as "macos" | Android as "android"
+
+/// What a release is for, and what one listens for.
+type Target(App app, Platform platform)
+
+/// The SHA-256 of an app's two public keys, as `molt pin` prints it.
+opaque type Pin(String digest)
+
+/// Read by `read` alone, so its signatures held.
+opaque type Release(Target target, Int build, String document)
+
+type Refusal =
+  /// It is not in the one form that a document has.
+  | Malformed
+  | UnknownApp(App)
+  | OtherKeys
+  | BadSignature
+  | NotNewer(Int than)
+
+/// Bytes in a document at most.
+Int largest = 16 * 1024
+
+/// The release in a document, if the keys pinned for its app signed it.
+Release read[Fail<Refusal>](Map<App, Pin> pins, String document) {
+  signed = _taken(document).orFail(Malformed)
+  pin = pins.get(signed.target.app).orFail(UnknownApp(signed.target.app))
+  (classical, quantum) = (signed.classical, signed.quantum)
+  keys = Bytes.fromString("molt/v1 keys\0") ++ classical.key ++ quantum.key
+  if Pin(digest = Hex.encode(Hash.sha256(keys))) != pin { fail(OtherKeys) }
+  classicalKey = Ed25519.parse(classical.key).orFail(OtherKeys)
+  quantumKey = MlDsa.parse(quantum.key).orFail(OtherKeys)
+  message = Bytes.fromString("molt/v1 release\0" ++ signed.body)
+  if !classicalKey.isSigned(message, classical.signature) { fail(BadSignature) }
+  if !quantumKey.isSigned(message, quantum.signature) { fail(BadSignature) }
+  Release(target = signed.target, build = signed.build, document)
+}
+
+Target target(Release release) {
+  release.target
+}
+
+Int build(Release release) {
+  release.build
+}
+
+String document(Release release) {
+  release.document
+}
+
+/// One line for the log.
+String errorMessage(Refusal refusal) {
+  match refusal {
+    Malformed -> "malformed document",
+    UnknownApp(app) -> "no key is pinned for ${app}",
+    OtherKeys -> "keys are not the pinned ones",
+    BadSignature -> "bad signature",
+    NotNewer(than) -> "not newer than build ${than}"
+  }
+}
+
+// What a document says, before anything is checked.
+type _Signed(String body, Target target, Int build, _Half classical, _Half quantum)
+
+type _Half(Bytes key, Bytes signature)
+
+Option<_Signed> _taken(String document) {
+  if document.length() > largest {
+    None
+  } else {
+    match _form.read(document) {
+      Some(
+        [
+          Some(body),
+          Some(name),
+          Some(platform),
+          Some(build),
+          Some(classicalKey),
+          Some(classicalSignature),
+          Some(quantumKey),
+          Some(quantumSignature)
+        ]
+      ) -> match (
+        Textual.parse(platform),
+        Int.parse(build),
+        _half(classicalKey, classicalSignature),
+        _half(quantumKey, quantumSignature)
+      ) {
+        (Some(on), Some(number), Some(classical), Some(quantum)) -> Some(_Signed(
+          body,
+          target = Target(app = App(name), platform = on),
+          build = number,
+          classical,
+          quantum
+        )),
+        else -> None
+      },
+      else -> None
+    }
+  }
+}
+
+Option<_Half> _half(String key, String signature) {
+  match (Base64.decode(key), Base64.decode(signature)) {
+    (Some(keyBytes), Some(signatureBytes)) ->
+      Some(_Half(key = keyBytes, signature = signatureBytes)),
+    else -> None
+  }
+}
+
+Pattern _form = Sequence([
+  Text("molt/v1 release\n"),
+  Kept(Sequence([
+    _line("app", Kept(_name)),
+    _line("platform", Kept(Either([Text("macos"), Text("android")]))),
+    _line("build", Kept(_number(18))),
+    _line("version", Many(OneOf(_letters ++ [Among(".+-")]))),
+    _line("file", Sequence([OneOf(_letters), Maybe(_name)])),
+    _line("size", _number(12)),
+    _line("sha256", _hex64)
+  ])),
+  Text("\n"),
+  _line("ed25519", _pair),
+  _line("ml-dsa-65", _pair)
+])
+
+Pattern _line(String name, Pattern value) {
+  Sequence([Text(name ++ " "), value, Text("\n")])
+}
+
+Array<Characters> _letters = [From(first = 'A', last = 'Z'), From(first = 'a', last = 'z'), Digit]
+
+Pattern _name = Many(OneOf(_letters ++ [Among("._-")]))
+
+Pattern _hex64 = OneOf([Digit, From(first = 'a', last = 'f')]).times(64)
+
+Pattern _pair = Sequence([Kept(_base64), Text(" "), Kept(_base64)])
+
+Pattern _base64 = Many(OneOf(_letters ++ [Among("+/=")]))
+
+// A number of at most so many digits, without a zero in front.
+Pattern _number(Int digits) {
+  Sequence([OneOf([From(first = '1', last = '9')]), OneOf([Digit]).between(0, digits - 1)])
+}
+
+instance Eq<App>
+
+instance Hash<App>
+
+instance Show<App> {
+  show(app) { app.name }
+}
+
+instance Textual<App> {
+  parse(text) { if _name.fits(text) { Some(App(name = text)) } else { None } },
+  toText(app) { app.name }
+}
+
+instance Textual<Pin> {
+  parse(text) { if _hex64.fits(text) { Some(Pin(digest = text)) } else { None } },
+  toText(pin) { pin.digest }
+}
+
+instance Eq<Pin>
+
+instance Eq<Release>
+
+/// Without the document, which is long.
+instance Show<Release> {
+  show(release) { "${release.target.app} ${release.target.platform.toText()} ${release.build}" }
+}

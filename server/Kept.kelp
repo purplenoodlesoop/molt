@@ -1,0 +1,46 @@
+/// The newest documents in a folder, a file for each app and platform, so that they are there after
+/// a restart.
+
+import Release (App, Pin, Platform, Refusal, Release, Target)
+import Std.File (FileError)
+import Std.Log (Log)
+import Std.Map (Map)
+
+effect Kept {
+  /// Puts a release in the place of the one before it.
+  Result<FileError, ()> keep(Release release)
+}
+
+a run[Go, r](String folder, a fn[Kept, r]() action) {
+  match action() {
+    Kept.keep(release) ->
+      try(() -> File.replace(_fileOf(folder, release.target()), release.document()))
+  }
+}
+
+/// What the folder has. A document that the pins no longer vouch for is left out.
+Array<Release> all[Go, Log, Fail<FileError>](String folder, Map<App, Pin> pins) {
+  File.createFolder(folder)
+  targets =
+    pins.keys().flatMap((app) -> [Target(app, platform = Macos), Target(app, platform = Android)])
+  targets.filterMap((target) -> {
+    path = _fileOf(folder, target)
+    match File.info(path) {
+      None -> None,
+      Some(_) -> match try(() -> Release.read(pins, File.read(path))) {
+        Ok(release) -> Some(release),
+        Err(refusal) -> {
+          Log.warning(
+            "a kept document is left out",
+            [("file", path), ("why", Release.errorMessage(refusal))]
+          )
+          None
+        }
+      }
+    }
+  })
+}
+
+String _fileOf(String folder, Target target) {
+  "${folder}/${target.app}-${target.platform.toText()}.txt"
+}

@@ -19,7 +19,7 @@ jobs:
   check:
     uses: purplenoodlesoop/core-flake/.github/workflows/check.yml@e23bcac54d40816b6a86b11fda541e82ad47ca58
     with:
-      parts: '["checks","plugin"]'
+      parts: '["checks","plugin","push-vm"]'
 
   mac:
     uses: purplenoodlesoop/core-flake/.github/workflows/elsewhere.yml@e23bcac54d40816b6a86b11fda541e82ad47ca58

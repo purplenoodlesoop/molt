@@ -1,0 +1,246 @@
+import Kept
+import Lib.Http (Http, HttpStreams, Method, NoAnswer, Parts, Patience, Status)
+import Lib.Http.Testing
+import Lib.Url (Url)
+import Listeners (Room)
+import Owner (Owner)
+import Release (Platform)
+import Service (Settings)
+import Std.File (FileError)
+import Std.Log (Log)
+import Std.String
+import Std.Task
+import Std.Time (Duration)
+
+twoListenersHearOfEachNewerRelease[Test, Go, Async]() {
+  owner = Owner.new()
+  (first, second) = (owner.signs(_mac, 1), owner.signs(_mac, 2))
+  with folder = _temporary()
+  with url = _serving(owner, folder, _usual)
+  Test.assertEqual((Okay, "accepted\n"), _publish(url, first))
+  with one = _listening(url, _mac)
+  with other = _listening(url, _mac)
+  Test.assertEqual((first, first), (_next(one), _next(other)))
+  Test.assertEqual((Okay, "accepted\n"), _publish(url, second))
+  Test.assertEqual((second, second), (_next(one), _next(other)))
+}
+
+nobodyHearsOfWhatIsRefused[Test, Go, Async]() {
+  (owner, stranger) = (Owner.new(), Owner.new())
+  (first, second, third) = (owner.signs(_mac, 1), owner.signs(_mac, 2), owner.signs(_mac, 3))
+  with folder = _temporary()
+  with url = _serving(owner, folder, _usual)
+  _ = _publish(url, second)
+  with listener = _listening(url, _mac)
+  Test.assertEqual(second, _next(listener))
+  refused = [
+    first,
+    owner.signs(_mac, 2),
+    stranger.signs(_mac, 4),
+    third.replace("build 3", "build 4"),
+    owner.signs(Owner.target("other", Macos), 4),
+    "x"
+  ]
+  refused.forEach((document) -> Test.assertEqual((Forbidden, "refused\n"), _publish(url, document)))
+  // The next that is heard of is the one after all these.
+  _ = _publish(url, third)
+  Test.assertEqual(third, _next(listener))
+}
+
+whoeverDidNotHearTheAnswerMayPublishOnceMore[Test, Go, Async]() {
+  owner = Owner.new()
+  document = owner.signs(_mac, 1)
+  with folder = _temporary()
+  with url = _serving(owner, folder, _usual)
+  Test.assertEqual(_publish(url, document), _publish(url, document))
+}
+
+aPlatformHearsOnlyOfItsOwn[Test, Go, Async]() {
+  owner = Owner.new()
+  phone = Owner.target("notes", Android)
+  (forMac, forPhone) = (owner.signs(_mac, 2), owner.signs(phone, 1))
+  with folder = _temporary()
+  with url = _serving(owner, folder, _usual)
+  with listener = _listening(url, phone)
+  _ = _publish(url, forMac)
+  _ = _publish(url, forPhone)
+  Test.assertEqual(forPhone, _next(listener))
+}
+
+theNewestIsThereAfterARestart[Test, Go, Async]() {
+  owner = Owner.new()
+  (first, second) = (owner.signs(_mac, 1), owner.signs(_mac, 2))
+  with folder = _temporary()
+  _serving(owner, folder, _usual, (url) -> { _ = _publish(url, second) })
+  with url = _serving(owner, folder, _usual)
+  with listener = _listening(url, _mac)
+  Test.assertEqual(second, _next(listener))
+  Test.assertEqual((Forbidden, "refused\n"), _publish(url, first))
+}
+
+afterTheKeysChangedWhatTheOldOnesSignedIsGone[Test, Go, Async]() {
+  (old, new) = (Owner.new(), Owner.new())
+  document = new.signs(_mac, 1)
+  with folder = _temporary()
+  _serving(old, folder, _usual, (url) -> { _ = _publish(url, old.signs(_mac, 2)) })
+  with url = _serving(new, folder, _usual)
+  _ = _publish(url, document)
+  with listener = _listening(url, _mac)
+  Test.assertEqual(document, _next(listener))
+}
+
+thereIsRoomAgainWhenSomebodyLeaves[Test, Go, Async]() {
+  owner = Owner.new()
+  with folder = _temporary()
+  with url = _serving(owner, folder, _World(..._usual, room = Room(inAll = 5, fromOne = 1)))
+  _listening(url, _mac, (_) -> {
+    Test.assertEqual(TooManyRequests, _statusFor(url, "192.0.2.1"))
+    Test.assertEqual(Okay, _statusFor(url, "192.0.2.2"))
+    // What a client writes itself stands before what the proxy adds.
+    Test.assertEqual(TooManyRequests, _statusFor(url, "192.0.2.9, 192.0.2.1"))
+  })
+  _untilOkay(url)
+}
+
+aListenerHearsSomethingWhileThereIsNothingToTell[Test, Go, Async]() {
+  owner = Owner.new()
+  with folder = _temporary()
+  with url = _serving(owner, folder, _World(..._usual, silence = Time.milliseconds(5)))
+  with parts = _listening(url, _mac)
+  Test.assertEqual(":\n\n:\n\n:\n\n", _text(parts, 9, ""))
+}
+
+anAppNobodyKnowsIsNotThere[Test, Go, Async]() {
+  owner = Owner.new()
+  with folder = _temporary()
+  with url = _serving(owner, folder, _usual)
+  request = Http.get(_listenAt(url, Owner.target("other", Macos)))
+  Test.assertEqual(NotFound, _sure(() -> request.fetch(_patience)).status)
+}
+
+// The world of a test
+
+Release.Target _mac = Owner.target("notes", Macos)
+
+type _World(Room room, Duration silence)
+
+_World _usual = _World(room = Room(inAll = 10, fromOne = 10), silence = Time.seconds(30))
+
+Patience _patience = Within(Time.seconds(10))
+
+a _serving[Go, Async, r](
+  Owner owner,
+  String folder,
+  _World world,
+  a fn[Go, Async, Http, HttpStreams, r](Url) action
+) {
+  settings = Settings(
+    pins = owner.pins(),
+    originHeader = "x-forwarded-for",
+    room = world.room,
+    silence = world.silence
+  )
+  with _unlogged()
+  before = _sureOf(() -> Kept.all(folder, owner.pins()))
+  with Kept.run(folder)
+  with routes = Service.run(settings, before)
+  with url = Testing.served(routes)
+  with Http.run(Http.usual)
+  action(url)
+}
+
+a _unlogged[r](a fn[Log, r]() action) {
+  match action() {
+    Log.write(_, _, _) -> ()
+  }
+}
+
+a _temporary[Go, r](a fn[Go, r](String) action) {
+  _sureOf(() -> File.temporary(action))
+}
+
+(Status, String) _publish[Http](Url url, String document) {
+  request = Http.post(url.to(["publish"]), Http.text(document))
+  response = _sure(() -> request.fetch(_patience))
+  (response.status, Http.toText(response.content).getOr(""))
+}
+
+Url _listenAt(Url url, Release.Target target) {
+  url.to(["listen", target.app.toText(), target.platform.toText()])
+}
+
+a _listening[HttpStreams, Async, r](
+  Url url,
+  Release.Target target,
+  a fn[Async, HttpStreams, r](Parts) action
+) {
+  request = _from(Http.get(_listenAt(url, target)), "192.0.2.1")
+  Task.scope(() -> {
+    incoming = _sure(() -> HttpStreams.open(request, None, _patience).orRaise())
+    action(incoming.parts)
+  })
+}
+
+Http.Request _from(Http.Request request, String origin) {
+  match request.withAll([("x-forwarded-for", origin)]) {
+    Some(sent) -> sent,
+    None -> unreachable("a header")
+  }
+}
+
+Status _statusFor[HttpStreams, Async](Url url, String origin) {
+  request = _from(Http.get(_listenAt(url, _mac)), origin)
+  _sure(() -> request.download(_patience, (incoming) -> incoming.status))
+}
+
+// The service sees that somebody has left a moment after they did.
+_untilOkay[HttpStreams, Async](Url url) {
+  if _statusFor(url, "192.0.2.1") != Okay { _untilOkay(url) }
+}
+
+// The document of the next event.
+String _next[Async](Parts parts) {
+  _document(_eventIn(parts, ""))
+}
+
+String _eventIn[Async](Parts parts, String before) {
+  match before.splitOnce("\n\n") {
+    Some((":", rest)) -> _eventIn(parts, rest),
+    Some((event, _)) -> event,
+    None -> _eventIn(parts, before ++ _part(parts))
+  }
+}
+
+String _document(String event) {
+  String.join(event.split("\n").filterMap((line) -> line.stripPrefix("data: ")), "\n")
+}
+
+// At least so many characters.
+String _text[Async](Parts parts, Int least, String before) {
+  if before.length() >= least {
+    before.slice(0, least)
+  } else {
+    _text(parts, least, before ++ _part(parts))
+  }
+}
+
+String _part[Async](Parts parts) {
+  match _sure(() -> Http.next(parts)).flatMap(String.fromBytes) {
+    Some(text) -> text,
+    None -> unreachable("the stream has ended")
+  }
+}
+
+a _sure[r](a fn[Fail<NoAnswer>, r]() action) {
+  match action() {
+    Fail.raise(error) -> abort unreachable(Http.noAnswerMessage(error)),
+    else result -> result
+  }
+}
+
+a _sureOf[r](a fn[Fail<FileError>, r]() action) {
+  match action() {
+    Fail.raise(error) -> abort unreachable(error.errorMessage()),
+    else result -> result
+  }
+}

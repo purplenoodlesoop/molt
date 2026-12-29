@@ -1,0 +1,37 @@
+/// The newest release for each target, and who waits for the next one.
+
+import Release (Refusal, Release, Target)
+import Std.Chan (Chan)
+import Std.Map (Map)
+
+/// A channel for each target, which is closed when a newer release takes the place of this one.
+opaque type Newest(Map<Target, _Shown> all)
+
+type _Shown(Option<Release> release, Chan<()> replaced)
+
+instance Empty<Newest> {
+  empty() { Newest(all = Empty.empty()) }
+}
+
+/// What there is now, and what closes as soon as there is something newer.
+(Option<Release>, Chan<()>) see[Async, State<Newest>](Target target) {
+  new = Chan.make(0)
+  State.modify((Newest newest) -> match newest.all.get(target) {
+    Some(_Shown(release, replaced)) -> ((release, replaced), newest),
+    None -> ((None, new), newest._put(target, _Shown(release = None, replaced = new)))
+  })
+}
+
+/// Shows a release to all who wait for one.
+show[Async, State<Newest>](Release release) {
+  new = Chan.make(0)
+  shown = _Shown(release = Some(release), replaced = new)
+  before = State.modify((Newest newest) ->
+    (newest.all.get(release.target()), newest._put(release.target(), shown))
+  )
+  before.forEach((old) -> old.replaced.close())
+}
+
+Newest _put(Newest newest, Target target, _Shown shown) {
+  Newest(all = newest.all.insert(target, shown))
+}

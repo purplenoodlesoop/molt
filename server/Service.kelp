@@ -1,0 +1,181 @@
+/// What the service answers over HTTP.
+///
+///     POST /publish                  a document of `molt sign`, which has to be newer than the last
+///     GET  /listen/{app}/{platform}  the newest document, and each newer one as soon as it is there
+///
+/// What one listens to is an event stream, `text/event-stream`, whose events are documents. While
+/// there is nothing to tell, an empty comment goes out now and then: a proxy in between ends a
+/// connection that is silent for long, and the listener learns from it that the line still holds.
+
+import Kept (Kept)
+import Lib.Http (Header, Method, Request, Response, Status)
+import Lib.Http.Server (Route, Streamed)
+import Listeners (Crowded, Listeners, Origin, Room)
+import Newest (Newest)
+import Release (App, Pin, Platform, Refusal, Release, Target)
+import Std.Bytes (Bytes)
+import Std.Chan (Chan)
+import Std.Log (Log)
+import Std.Map (Map)
+import Std.String
+import Std.Task
+import Std.Time (Duration)
+
+type Settings(
+  Map<App, Pin> pins,
+  /// The header in which the proxy says who asks.
+  String originHeader,
+  Room room,
+  /// How long nothing is said to a listener at most.
+  Duration silence
+)
+
+/// What the answers work with.
+type Serving = [State<Newest>, State<Listeners>, Kept, Log]
+
+// A release that somebody brought, and where to say whether it was accepted.
+type _Brought(Release release, Chan<Response> answer)
+
+/// Runs the action with the routes, and with what was there before.
+a run[Async, Kept, Log, r](
+  Settings settings,
+  Array<Release> before,
+  a fn[Async, Serving, r](Array<Route<[Serving, s]>>) action
+) {
+  Newest nothing = Empty.empty()
+  Listeners nobody = Empty.empty()
+  brought = Chan.make(16)
+  with _state(nothing)
+  with _state(nobody)
+  before.forEach(Newest.show)
+  Task.scope(() -> {
+    Task.start(() -> brought.forEach((one) -> one.answer.send(_accept(one.release))))
+    finally(() -> brought.close(), () -> action(settings._routes(brought)))
+  })
+}
+
+a _state[r](s start, a fn[State<s>, r]() action) {
+  (result, _) = runState(start, action)
+  result
+}
+
+Array<Route<[Serving, r]>> _routes(Settings settings, Chan<_Brought> brought) {
+  [
+    Server.at("publish", [Server.on(Post, (request) -> settings._publish(brought, request))]),
+    Server.at("listen", [
+      Server.part((App app) ->
+        if settings.pins.contains(app) {
+          [
+            Server.part((Platform platform) -> [
+              Server.streaming(Get, (request, _) ->
+                settings._listen(request, Target(app, platform))
+              )
+            ])
+          ]
+        } else {
+          []
+        }
+      )
+    ])
+  ]
+}
+
+// Publishing
+
+Response _publish[Async, Log](Settings settings, Chan<_Brought> brought, Request request) {
+  match try(() -> Release.read(settings.pins, Http.toText(request.content).orFail(Malformed))) {
+    Err(refusal) -> _refused(refusal),
+    Ok(release) -> {
+      answer = Chan.make(1)
+      brought.send(_Brought(release, answer))
+      answer.receive().getOr(Http.answer(ServiceUnavailable, Http.nothing))
+    }
+  }
+}
+
+// `molt publish` looks for the word: an answer without it is not from here.
+Response _accepted = Http.answer(Okay, Http.text("accepted\n"))
+
+// One at a time, so that of two releases the newer one stays, in the folder too.
+Response _accept[Async, State<Newest>, Kept, Log](Release release) {
+  (last, _) = Newest.see(release.target())
+  match last {
+    // Whoever did not hear the answer may send it once more.
+    Some(same) if same == release -> _accepted,
+    Some(newer) if newer.build() >= release.build() -> _refused(NotNewer(than = newer.build())),
+    else -> match Kept.keep(release) {
+      Ok(_) -> {
+        Newest.show(release)
+        Log.info("accepted", [("release", release.show())])
+        _accepted
+      },
+      Err(error) -> {
+        Log.error("cannot keep a release", [("why", error.errorMessage())])
+        Http.answer(InternalServerError, Http.nothing)
+      }
+    }
+  }
+}
+
+// Which check failed stands in the log alone.
+Response _refused[Log](Refusal refusal) {
+  Log.info("refused", [("why", Release.errorMessage(refusal))])
+  Http.answer(Forbidden, Http.text("refused\n"))
+}
+
+// Listening
+
+type _Own(
+  Header<String> cacheControl,
+  Header<String> accelBuffering as "x-accel-buffering",
+  Header<String> connection
+)
+
+Streamed<[State<Newest>, State<Listeners>, r]> _listen[State<Listeners>](
+  Settings settings,
+  Request request,
+  Target target
+) {
+  header = Http.allHeaders(request).find(((name, _)) -> name == settings.originHeader)
+  origin = Listeners.origin(header.map(((_, value)) -> value))
+  _Own own = Http.headers()
+  match State.get().crowded(settings.room, origin) {
+    Some(NoRoom) -> _nothing(own, ServiceUnavailable),
+    Some(NoRoomForOne) -> _nothing(own, TooManyRequests),
+    None -> Server.inParts(Okay, (send) -> using(
+      () -> State.update((Listeners listeners) -> listeners.come(origin)),
+      (_) -> State.update((Listeners listeners) -> listeners.leave(origin)),
+      (_) -> settings._tell(target, (text) -> send(Bytes.fromString(text)), None)
+    ))
+      .with(Http.contentType, Http.mediaType("text", "event-stream"))
+      .with(own.cacheControl, "no-store, no-transform")
+      .with(own.accelBuffering, "no")
+  }
+}
+
+// The connection ends with it: Kelp 0.3 cancels what is asked next over HTTP/1.1 on one whose
+// streamed answer has ended (purplenoodlesoop/kelp#47).
+Streamed<r> _nothing(_Own own, Status status) {
+  Server.inParts(status, (_) -> ()).with(own.connection, "close")
+}
+
+// Until the listener leaves. Who is slow gets the newest release and not those before it.
+_tell[Async, State<Newest>, r](
+  Settings settings,
+  Target target,
+  fn[Async, r](String) send,
+  Option<Release> told
+) {
+  (newest, replaced) = Newest.see(target)
+  send(match newest {
+    Some(release) if newest != told -> _event(release),
+    else -> ":\n\n"
+  })
+  Chan.select([replaced.onReceive((_) -> ()), Chan.onTimeout(settings.silence, () -> ())])
+  settings._tell(target, send, newest)
+}
+
+String _event(Release release) {
+  lines = release.document().split("\n").map((line) -> "data: ${line}\n")
+  String.join(lines, "") ++ "\n"
+}

@@ -1,0 +1,61 @@
+/// For the tests: somebody with the two keys of an app, who signs as `molt sign` does.
+
+import Lib.Base64
+import Lib.Ed25519
+import Lib.Hash
+import Lib.Hex
+import Lib.Key
+import Lib.MlDsa
+import Release (App, Pin, Target)
+import Std.Bytes (Bytes)
+import Std.Map (Map)
+
+type Owner(
+  Ed25519.PrivateKey classical,
+  Bytes classicalPublic,
+  MlDsa.PrivateKey quantum,
+  Bytes quantumPublic
+)
+
+Owner new[Go]() {
+  classical = Ed25519.fromSeed(Key.random())
+  (quantum, quantumPublic) = MlDsa.random()
+  Owner(
+    classical,
+    classicalPublic = classical.publicOf().toBytes(),
+    quantum,
+    quantumPublic = quantumPublic.toBytes()
+  )
+}
+
+/// The pin of these keys for the app `notes`.
+Map<App, Pin> pins(Owner owner) {
+  keys = Bytes.fromString("molt/v1 keys\0") ++ owner.classicalPublic ++ owner.quantumPublic
+  match (Textual.parse("notes"), Textual.parse(Hex.encode(Hash.sha256(keys)))) {
+    (Some(app), Some(pin)) -> Map.fromArray([(app, pin)]),
+    else -> unreachable("a name and a digest")
+  }
+}
+
+/// A document with that build of the target.
+String signs[Go](Owner owner, Target target, Int build) {
+  zeros = "0".repeat(64)
+  body =
+    "app ${target.app}\nplatform ${target.platform.toText()}\nbuild ${build}\n" ++
+    "version 1.${build}\nfile notes.zip\nsize 5\nsha256 ${zeros}\n"
+  message = Bytes.fromString("molt/v1 release\0" ++ body)
+  classical = _half(owner.classicalPublic, owner.classical.sign(message))
+  quantum = _half(owner.quantumPublic, owner.quantum.sign(message))
+  "molt/v1 release\n${body}\ned25519 ${classical}\nml-dsa-65 ${quantum}\n"
+}
+
+String _half(Bytes key, Bytes signature) {
+  "${Base64.encode(key)} ${Base64.encode(signature)}"
+}
+
+Target target(String app, Release.Platform platform) {
+  match Textual.parse(app) {
+    Some(name) -> Target(app = name, platform),
+    None -> unreachable("a name")
+  }
+}

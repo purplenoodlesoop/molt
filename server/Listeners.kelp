@@ -1,0 +1,58 @@
+/// How many listen, in all and from each address, so that nobody takes all the room.
+
+import Lib.Ip (Prefix)
+import Std.Map (Map)
+
+/// Where a listener comes from. It has no `Show`, since nobody is to write down who listens.
+///
+/// Whoever has one address of IPv6 has the 2^64 around it as well, so these count as one.
+opaque type Origin(Option<Prefix> network)
+
+/// The address that a proxy put into a header. The last one in a row is the one it saw itself. All
+/// whose header is missing or does not read are one origin.
+Origin origin(Option<String> header) {
+  last = header.flatMap((text) -> text.split(",").last())
+  Origin(
+    network = last
+      .flatMap((text) -> Ip.parse(text.trim()))
+      .flatMap((ip) -> ip.prefix(if ip.isV4() { 32 } else { 64 }).map(Ip.network))
+  )
+}
+
+/// How many there may be.
+type Room(Int inAll, Int fromOne)
+
+opaque type Listeners(Map<Origin, Int> each, Int all)
+
+type Crowded = NoRoom | NoRoomForOne
+
+Option<Crowded> crowded(Listeners listeners, Room room, Origin origin) {
+  if listeners.all >= room.inAll {
+    Some(NoRoom)
+  } else if listeners.each.get(origin).getOr(0) >= room.fromOne {
+    Some(NoRoomForOne)
+  } else {
+    None
+  }
+}
+
+Listeners come(Listeners listeners, Origin origin) {
+  each = listeners.each.update(origin, (count) -> Some(count.getOr(0) + 1))
+  Listeners(each, all = listeners.all + 1)
+}
+
+Listeners leave(Listeners listeners, Origin origin) {
+  each = listeners.each.update(origin, (count) -> match count {
+    Some(many) if many > 1 -> Some(many - 1),
+    else -> None
+  })
+  Listeners(each, all = listeners.all - 1)
+}
+
+instance Empty<Listeners> {
+  empty() { Listeners(each = Empty.empty(), all = 0) }
+}
+
+instance Eq<Origin>
+
+instance Hash<Origin>

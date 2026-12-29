@@ -1,0 +1,60 @@
+import Owner
+import Release (App, Platform, Refusal, Release)
+import Std.File
+import Std.Map (Map)
+import Std.Process
+import Std.String
+import Std.Test
+
+// The Mac's installer and Android's read the same ones in their tests.
+whatTheToolSignedIsReadWithThePinnedKeysAlone[Test, Go]() {
+  folder = "${Process.variable("KELP_TEST_FILES").getOr("")}/vectors"
+  read = (String name) -> try(() -> File.read("${folder}/${name}")).toOption().getOr("")
+  pin = Textual.parse(read("pin").trim())
+  app = Textual.parse("org.example.notes")
+  pins = match (app, pin) {
+    (Some(name), Some(digest)) -> Map.fromArray([(name, digest)]),
+    else -> unreachable("the vectors have a pin")
+  }
+  signed = try(() -> Release.read(pins, read("signed.txt")))
+  Test.assertEqual(Ok("org.example.notes macos 41"), signed.map((release) -> release.show()))
+  Test.assertEqual(Err(OtherKeys), try(() -> Release.read(pins, read("other-keys.txt"))))
+}
+
+noCharacterCanBeChanged[Test, Go]() {
+  owner = Owner.new()
+  document = owner.signs(Owner.target("notes", Macos), 7)
+  Test.assert(_isRead(owner, document))
+  letters = document.toArray()
+  Test.forAllOf(Test.between(0, letters.length()), (place) -> {
+    changed = letters.set(place, if letters.get(place) == Some('1') { '2' } else { '1' })
+    Test.assert(!_isRead(owner, String.fromArray(changed.getOr([]))))
+  })
+}
+
+bothSignaturesHaveToHold[Test, Go]() {
+  owner = Owner.new()
+  target = Owner.target("notes", Macos)
+  // The body, an empty line, and a line for each key.
+  (seventh, eighth) = (owner.signs(target, 7).split("\n"), owner.signs(target, 8).split("\n"))
+  end = seventh.length()
+  mixed = (Int line) -> String.join(
+    seventh.slice(0, line) ++ eighth.slice(line, line + 1) ++ seventh.slice(line + 1, end),
+    "\n"
+  )
+  read = (String document) -> try(() -> Release.read(owner.pins(), document))
+  Test.assertEqual(Err(BadSignature), read(mixed(end - 3)))
+  Test.assertEqual(Err(BadSignature), read(mixed(end - 2)))
+}
+
+anAppWithoutAPinIsUnknown[Test, Go]() {
+  owner = Owner.new()
+  other = Owner.target("other", Android)
+  read = try(() -> Release.read(owner.pins(), owner.signs(other, 7)))
+  Test.assertEqual(Err(UnknownApp(other.app)), read)
+}
+
+Bool _isRead(Owner.Owner owner, String document) {
+  Result<Refusal, Release> read = try(() -> Release.read(owner.pins(), document))
+  read.toOption() != None
+}
