@@ -63,6 +63,8 @@ in
     on = "darwin";
     tools = [
       parts.molt
+      parts.molt-push
+      pkgs.curl
       pkgs.python3
       flutter.sdk
     ];
@@ -77,6 +79,8 @@ in
     about = "Let the example app update itself in the running emulator named, with the Android SDK in ANDROID_HOME";
     tools = [
       parts.molt
+      parts.molt-push
+      pkgs.curl
       pkgs.python3
       flutter.sdk
     ];

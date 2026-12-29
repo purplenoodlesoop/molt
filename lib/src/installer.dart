@@ -20,7 +20,9 @@ class Installer {
   const Installer();
 
   static const _channel = MethodChannel("molt");
-  static const _awayAfter = Duration(minutes: 10);
+
+  /// Nobody is at a machine that has not been touched for so long.
+  static const awayAfter = Duration(minutes: 10);
 
   Future<Release> read(Uint8List document) async {
     final said = await _channel.invokeMapMethod<String, Object?>(
@@ -63,10 +65,29 @@ class Installer {
   /// Quits, so that the new app opens. Android does both by itself.
   Future<void> restart() => _channel.invokeMethod<void>("restart");
 
-  /// Whether nobody has touched the machine for ten minutes. Never on a phone,
-  /// where an install closes the app and nothing opens it again.
-  Future<bool> unattended() async {
-    final idle = await _channel.invokeMethod<double>("idle");
-    return idle != null && idle >= _awayAfter.inSeconds;
+  /// How long nobody has touched the machine. Null on a phone, where an install
+  /// closes the app and nothing opens it again, so that it is never unattended.
+  Future<Duration?> idle() async {
+    final seconds = await _channel.invokeMethod<double>("idle");
+    return seconds == null
+        ? null
+        : Duration(milliseconds: (seconds * 1000).round());
   }
+
+  Future<bool> unattended() async {
+    final idle = await this.idle();
+    return idle != null && idle >= awayAfter;
+  }
+
+  /// Calls [returned] whenever the system has a way to the network again, or
+  /// another one than before.
+  void onNetwork(void Function()? returned) => _channel.setMethodCallHandler(
+    returned == null
+        ? null
+        : (call) async {
+            if (call.method == "network") {
+              returned();
+            }
+          },
+  );
 }

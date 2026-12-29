@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -23,16 +25,27 @@ class MoltPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandler
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
 
+    /** There is a way to the network again, or another one than before. */
+    private val network = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            main.post { channel.invokeMethod("network", null) }
+        }
+    }
+
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, "molt")
         channel.setMethodCallHandler(this)
+        connectivity().registerDefaultNetworkCallback(network)
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        connectivity().unregisterNetworkCallback(network)
         channel.setMethodCallHandler(null)
         worker.shutdown()
     }
+
+    private fun connectivity() = context.getSystemService(ConnectivityManager::class.java)
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {

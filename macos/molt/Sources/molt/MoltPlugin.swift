@@ -1,12 +1,28 @@
 import Cocoa
 import FlutterMacOS
+import Network
 
 public final class MoltPlugin: NSObject, FlutterPlugin {
   private var connection: NSXPCConnection?
+  private let network = NWPathMonitor()
 
   public static func register(with registrar: FlutterPluginRegistrar) {
     let channel = FlutterMethodChannel(name: "molt", binaryMessenger: registrar.messenger)
-    registrar.addMethodCallDelegate(MoltPlugin(), channel: channel)
+    let plugin = MoltPlugin()
+    registrar.addMethodCallDelegate(plugin, channel: channel)
+    plugin.tellOfNetwork { channel.invokeMethod("network", arguments: nil) }
+  }
+
+  /// Tells when there is a way to the network again or another one than before,
+  /// and when the Mac has woken, since what was connected may be dead by then.
+  private func tellOfNetwork(_ tell: @escaping () -> Void) {
+    network.pathUpdateHandler = { path in
+      if path.status == .satisfied { tell() }
+    }
+    network.start(queue: .main)
+    NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+    ) { _ in tell() }
   }
 
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
