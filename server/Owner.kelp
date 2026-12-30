@@ -9,6 +9,7 @@ import Lib.MlDsa
 import Release (App, Pin, Target)
 import Std.Bytes (Bytes)
 import Std.Map (Map)
+import Std.Random
 
 type Owner(
   Ed25519.PrivateKey classical,
@@ -18,6 +19,7 @@ type Owner(
 )
 
 Owner new[Go]() {
+  with Random.run()
   classical = Ed25519.fromSeed(Key.random())
   (quantum, quantumPublic) = MlDsa.random()
   Owner(
