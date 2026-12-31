@@ -105,7 +105,27 @@ The connection is an HTTP response that does not end, in the form of [server-sen
 
 ## Android
 
-From Android 12 on, a release is downloaded and checked as soon as the app hears of it, and handed to Android without a question as soon as no activity of the app is started and `updateFree` allows it. Never before: the owner is not interrupted while they look at the app. An app that is only opened now and then hears of the release when it opens and gets it when the owner leaves it.
+From Android 12 on, a release is downloaded and checked as soon as the app hears of it, and handed to Android without a question as soon as no activity of the app is started and `updateFree` allows it. Never before: the owner is not interrupted while they look at the app. Without an awake listener it hears of the release when it opens and gets it when the owner leaves it.
+
+### Updates while closed
+
+On Android 12 or newer an app can receive a release through another running app.
+Both use the same push service. The listener adds the other package names to its
+existing connection. There is no polling. With no listener awake, delivery waits
+for one to reconnect. The listener skips force-stopped apps until their owner opens them.
+
+A recipient declares `molt.listen` in its application metadata with the service URL
+through `/listen`. Its top-level `@pragma("vm:entry-point")` function `updateUnseen()`
+calls `installUnseen({_feed})` with just its release feed override. A running app
+uses its existing update policy instead. A listener also declares a package query
+for `org.purplenoodlesoop.molt.TOLD` and overrides `updateSisters` with a true store.
+The example shows both roles.
+
+The listener and service learn which participating packages are installed. Any app
+can send the receiver a document and cause verification work. The recipient checks
+its own pinned keys, app, platform and installed build before scheduling a download.
+Duplicate pending builds share a job. A hostile sender can waste battery or withhold
+news. It cannot authorize a release or bypass Android's installation policy.
 
 Three things are left to Android:
 

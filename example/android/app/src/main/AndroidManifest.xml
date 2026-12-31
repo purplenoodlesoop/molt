@@ -7,6 +7,9 @@
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <meta-data android:name="molt.key" android:value="${moltKey}"/>
+        <!-- May be brought a release by another app that listens there. -->
+        <meta-data android:name="molt.listen" android:value="${moltListen}"/>
+        <meta-data android:name="keeps" android:value="${keeps}"/>
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -56,6 +59,10 @@
 
          In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
     <queries>
+        <!-- The apps that this one listens for while it is awake. -->
+        <intent>
+            <action android:name="org.purplenoodlesoop.molt.TOLD"/>
+        </intent>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>

@@ -1,4 +1,5 @@
 import "dart:async";
+import "dart:convert";
 import "dart:io";
 import "dart:math";
 import "dart:typed_data";
@@ -15,8 +16,17 @@ final updateFeed = Store<Feed>.accum(
 
 final updateInstaller = Store<Installer>.accum((_) => const Installer());
 
+/// Whether this app listens for its sisters too, the other apps on the phone
+/// that use the same push service, and wakes them when there is a release of
+/// theirs. For the Dart of a foreground service, which is awake when they are
+/// closed.
+final updateSisters = Store<bool>.accum((_) => false);
+
 /// The push service sent a document.
 final told = Event<Uint8List>();
+
+/// A sister brought a document, and hears whether nothing is left to do.
+final brought = Event<({Uint8List document, Completer<bool> decided})>();
 
 /// The push service does not know this app.
 final unknown = Event<NotServed>();
@@ -26,6 +36,7 @@ final silenceChanged = Event<void>();
 
 final _opened = Event<int>();
 final _heard = Event<void>();
+final _sistersChanged = Event<void>();
 final _broke = Event<Object>();
 final _networkReturned = Event<void>();
 final _resumed = Event<void>();
@@ -36,6 +47,25 @@ final _paused = Event<void>();
 /// returns or the app comes to the front. While a phone has the app in the
 /// background there is none, unless a service keeps the app running there.
 final line = Store<Line>.accum((ctx) {
+  final installer = updateInstaller(ctx);
+  // A service from before it could tell of several apps knows no such address.
+  var isTogether = updateSisters(ctx);
+  var sisters = const <String>[];
+
+  Stream<Uint8List?> together(Feed feed) async* {
+    sisters = await installer.sisters(feed._service);
+    yield* (sisters.isEmpty ? feed : feed._with(sisters)).listen();
+  }
+
+  Stream<Uint8List?> listen() {
+    final feed = updateFeed(ctx);
+    if (isTogether) {
+      return together(feed);
+    }
+    sisters = const [];
+    return feed.listen();
+  }
+
   Line open(int failures) {
     final now = DateTime.now();
     final connection = Object();
@@ -44,16 +74,24 @@ final line = Store<Line>.accum((ctx) {
       failures: failures,
       since: now,
       heard: now,
-      subscription: updateFeed(ctx).listen().listen(
+      subscription: listen().listen(
         (document) {
           _heard(ctx);
-          if (document != null) {
+          if (document == null) {
+            return;
+          }
+          if (sisters.contains(document._app)) {
+            unawaited(installer.bring(document));
+          } else {
             told(ctx, document);
           }
         },
         onError: (Object error) {
           if (error is NotServed && error.status == HttpStatus.notFound) {
-            unknown(ctx, error);
+            if (sisters.isEmpty) {
+              unknown(ctx, error);
+            }
+            isTogether = false;
           }
           _broke(ctx, connection);
         },
@@ -78,13 +116,18 @@ final line = Store<Line>.accum((ctx) {
     onResume: () => _resumed(ctx),
     onPause: () => _paused(ctx),
   );
-  final installer = updateInstaller(ctx)
-    ..onNews(
-      (news) => switch (news) {
-        News.network => _networkReturned(ctx),
-        News.silence => silenceChanged(ctx),
-      },
-    );
+  installer.onNews(
+    (news) => switch (news) {
+      News.network => _networkReturned(ctx),
+      News.silence => silenceChanged(ctx),
+      News.sisters => _sistersChanged(ctx),
+    },
+    told: (document) {
+      final decided = Completer<bool>();
+      brought(ctx, (document: document, decided: decided));
+      return decided.future;
+    },
+  );
   ctx
     ..on(
       _opened,
@@ -113,6 +156,11 @@ final line = Store<Line>.accum((ctx) {
           ? ctx.current
           : reopen(ifSilentFor: _lasting, ifOpenFor: _settling),
     )
+    ..on(_sistersChanged).set(
+      (_) => ctx.current is Open
+          ? reopen(ifSilentFor: Duration.zero, ifOpenFor: Duration.zero)
+          : ctx.current,
+    )
     ..on(
       _resumed,
     ).set((_) => reopen(ifSilentFor: _suspicious, ifOpenFor: _always))
@@ -133,6 +181,35 @@ final line = Store<Line>.accum((ctx) {
     });
   return open(0);
 });
+
+extension on Feed {
+  /// The part of [push] that all apps of the service share.
+  Uri get _service =>
+      push.replace(pathSegments: push.pathSegments.sublist(0, _shared));
+
+  int get _shared => max(push.pathSegments.length - 2, 0);
+
+  Feed _with(List<String> sisters) {
+    final [app, platform] = push.pathSegments.sublist(_shared);
+    return Feed(
+      push: push.replace(
+        pathSegments: [
+          ...push.pathSegments.take(_shared),
+          [app, ...sisters].join(","),
+          platform,
+        ],
+      ),
+      files: files,
+    );
+  }
+}
+
+extension on Uint8List {
+  /// The app that a document says it is for, which nobody has checked yet.
+  String? get _app => RegExp(
+    r"^molt/v1 release\napp ([A-Za-z0-9._-]+)\n",
+  ).firstMatch(latin1.decode(this))?.group(1);
+}
 
 const _settling = Duration(seconds: 1);
 const _suspicious = Duration(seconds: 45);

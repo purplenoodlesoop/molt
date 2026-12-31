@@ -42,6 +42,14 @@ class _Native {
           return silence.name;
         case "livesOn":
           return _livesOn;
+        case "hears":
+          return null;
+        case "sisters":
+          _service = "${call.arguments}";
+          return _sisters;
+        case "bring":
+          _brought.add(utf8.decode(call.arguments as Uint8List));
+          return null;
         default:
           throw MissingPluginException();
       }
@@ -77,6 +85,26 @@ class _Native {
     return tells(News.silence);
   }
 
+  /// A sister brings a document.
+  Future<bool> hands(int build) {
+    final decided = Completer<bool>();
+    unawaited(
+      _messenger.handlePlatformMessage(
+        _channel.name,
+        _channel.codec.encodeMethodCall(
+          MethodCall("told", utf8.encode(_signed(build))),
+        ),
+        (answer) => decided.complete(
+          _channel.codec.decodeEnvelope(answer ?? ByteData(0)) == true,
+        ),
+      ),
+    );
+    return decided.future;
+  }
+
+  List<String> _sisters = const [];
+  String? _service;
+  final _brought = <String>[];
   final installed = <String>[];
   final silently = <bool>[];
   var _restarts = 0;
@@ -105,6 +133,8 @@ class _Server {
   String? _newest;
   var _came = 0;
   var _knowsTheApp = true;
+  var _knowsSeveral = true;
+  final _asked = <String>[];
 
   int get port => _http.port;
 
@@ -133,6 +163,12 @@ class _Server {
     switch (request.uri.pathSegments) {
       case ["listen"] when _knowsTheApp:
         _came++;
+        _open.add(response);
+        _tell(response);
+        return;
+      case ["listen", final apps, "android"]
+          when _knowsSeveral || !apps.contains(","):
+        _asked.add(apps);
         _open.add(response);
         _tell(response);
         return;
@@ -185,6 +221,32 @@ Scope _start(Feed feed) => Scope(
     update,
   },
 );
+
+Scope _awake(_Server server) {
+  final scope = Scope(
+    overrides: {
+      updateFeed.overrideWith(
+        Store.accum(
+          (_) => Feed(
+            push: server.feed.push.resolve("listen/org.example.notes/android"),
+            files: server.feed.files,
+          ),
+        ),
+      ),
+      updateSisters.overrideWith(Store.accum((_) => true)),
+      update,
+    },
+  );
+  addTearDown(scope.dispose);
+  return scope;
+}
+
+Future<void> _untilTrue(bool Function() holds) async {
+  for (var i = 0; i < 1000 && !holds(); i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+  expect(holds(), isTrue);
+}
 
 Scope _open(Feed feed) {
   final scope = _start(feed);
@@ -325,6 +387,71 @@ void main() {
     final scope = _open(server.feed);
     final failed = await _until(scope, (update) => update is Failed);
     expect((failed as Failed).error, isA<NotServed>());
+  });
+
+  test("an app that is awake listens for its sisters and brings them what is "
+      "theirs", () async {
+    native._sisters = ["org.example.tasks"];
+    final scope = _awake(server)..read(update);
+    await _untilTrue(() => server._asked.isNotEmpty);
+    expect(server._asked, ["org.example.notes,org.example.tasks"]);
+    expect(native._service, server.feed.push.toString());
+    const theirs = "molt/v1 release\napp org.example.tasks\nbuild 7\n";
+    server.publish(theirs);
+    await _untilTrue(() => native._brought.isNotEmpty);
+    expect(native._brought, [theirs]);
+    expect(scope.read(update), const Update.current());
+    server.publish(_signed(2));
+    await _until(scope, _offers(2));
+    native._sisters = ["org.example.tasks", "org.example.words"];
+    await _Native.tells(News.sisters);
+    await _untilTrue(() => server._asked.length == 2);
+    expect(
+      server._asked.last,
+      "org.example.notes,org.example.tasks,org.example.words",
+    );
+  });
+
+  test(
+    "a service that knows no sisters still tells the app of its own",
+    () async {
+      native._sisters = ["org.example.tasks"];
+      server
+        .._knowsSeveral = false
+        ..publish(_signed(2));
+      final scope = _awake(server);
+      await _until(scope, _offers(2));
+      expect(server._asked, ["org.example.notes"]);
+    },
+  );
+
+  test(
+    "what a sister brings goes in at once, unless something goes on",
+    () async {
+      native.silence = Silence.now;
+      final scope = _open(server.feed);
+      await _until(scope, (update) => update is Current);
+      expect(await native.hands(1), isTrue);
+      expect(native.installed, isEmpty);
+      _busy(scope);
+      expect(await native.hands(2), isFalse);
+      expect(native.installed, isEmpty);
+      _done(scope);
+      await _untilTrue(() => native.installed.length == 1);
+      expect(native.silently, [true]);
+    },
+  );
+
+  test("what the system does not let in unasked is left", () async {
+    final scope = _open(server.feed);
+    await _until(scope, (update) => update is Current);
+    expect(await native.hands(2), isTrue);
+    native
+      ..silence = Silence.now
+      .._fails = "refused";
+    expect(await native.hands(3), isTrue);
+    native._fails = "failed";
+    expect(await native.hands(4), isFalse);
   });
 
   test("the wait grows to five minutes and is never the same", () {

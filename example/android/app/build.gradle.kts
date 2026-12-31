@@ -15,7 +15,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "org.example.notes"
+        applicationId = System.getenv("NOTES_ID") ?: "org.example.notes"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -27,6 +27,8 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         manifestPlaceholders["moltKey"] = System.getenv("MOLT_KEY") ?: ""
+        manifestPlaceholders["moltListen"] = System.getenv("MOLT_LISTEN") ?: ""
+        manifestPlaceholders["keeps"] = System.getenv("NOTES_KEEPS") ?: "true"
     }
 
     buildTypes {

@@ -3,6 +3,7 @@ import "dart:io";
 
 import "package:caffeine/caffeine.dart";
 import "package:flutter/foundation.dart";
+import "package:flutter/widgets.dart";
 import "package:molt/src/installer.dart";
 import "package:molt/src/line.dart";
 import "package:molt/src/release.dart";
@@ -59,6 +60,9 @@ final update = Store<Update>.accum((ctx) {
   // The owner may ask while a release is downloaded unasked.
   var isWanted = false;
   ({_Offer offer, Directory folder, File file})? fetched;
+  // Ends with the go that is under way.
+  Completer<void>? going;
+  var isRefused = false;
 
   Future<void> discard() async {
     final folder = fetched?.folder;
@@ -126,6 +130,7 @@ final update = Store<Update>.accum((ctx) {
       isWanted = isWanted && error is NeedsYes;
       failure = error;
     }
+    isRefused = failure is Refused || failure is NeedsYes;
     if (!isKept || failure is Refused) {
       await discard();
     }
@@ -139,14 +144,26 @@ final update = Store<Update>.accum((ctx) {
     } else if (!waits) {
       _setAside(ctx, (
         offer: offer,
-        pause: failure is Refused || failure is NeedsYes
-            ? null
-            : Installer.awayAfter,
+        pause: isRefused ? null : Installer.awayAfter,
       ));
     }
   }
 
+  /// As if the service had told of it, except that somebody waits for the end.
+  Future<bool> take(Uint8List document) async {
+    await told(ctx, document).settled;
+    final offer = _offer(ctx);
+    if (offer == null ||
+        await updateInstaller(ctx).silence(offer.release) == Silence.never) {
+      return true;
+    }
+    await _step(ctx).settled;
+    await going?.future;
+    return isRefused;
+  }
+
   ctx
+    ..on(brought).run((news) => news.decided.complete(take(news.document)))
     ..on(told).queue((document) async* {
       try {
         final release = await updateInstaller(ctx).read(document);
@@ -173,13 +190,19 @@ final update = Store<Update>.accum((ctx) {
       await _step(ctx).settled;
     })
     ..on(_step).drop((_) async* {
-      do {
-        if (_offer(ctx) case final offer?) {
-          yield* go(offer);
-        } else {
-          isWanted = false;
-        }
-      } while (isWanted);
+      final now = going = Completer();
+      try {
+        do {
+          if (_offer(ctx) case final offer?) {
+            yield* go(offer);
+          } else {
+            isWanted = false;
+          }
+        } while (isWanted);
+      } finally {
+        going = null;
+        now.complete();
+      }
     })
     ..on(updateFree).run((free) {
       if (free) {
@@ -234,4 +257,12 @@ extension on Update {
     Current() || Failed() => Update.failed(error: error),
     Available() || Fetching() || Installing() => this,
   };
+}
+
+/// What `updateUnseen` of an app's main.dart does, which Android runs without a
+/// window when a sister brought a release while the app was closed. [overrides]
+/// say no more than where the app's releases are; nothing else of it is there.
+void installUnseen(Set<StoreOverride> overrides) {
+  WidgetsFlutterBinding.ensureInitialized();
+  Scope(overrides: {...overrides, update}).read(update);
 }

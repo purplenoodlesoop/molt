@@ -11,9 +11,13 @@ import Lib.Regex (Characters, Pattern)
 import Std.Bytes (Bytes)
 import Std.Int
 import Std.Map (Map)
+import Std.String
 
 /// The name of an app, `org.example.notes`.
 opaque type App(String name)
+
+/// Those that one listens for at once, `org.example.notes,org.example.tasks`.
+opaque type Apps(Array<App> all)
 
 type Platform = Macos as "macos" | Android as "android"
 
@@ -50,6 +54,13 @@ Release read[Fail<Refusal>](Map<App, Pin> pins, String document) {
   if !classicalKey.isSigned(message, classical.signature) { fail(BadSignature) }
   if !quantumKey.isSigned(message, quantum.signature) { fail(BadSignature) }
   Release(target = signed.target, build = signed.build, document)
+}
+
+/// Each of them that has a pin, once.
+Array<App> among(Apps apps, Map<App, Pin> pins) {
+  apps.all.fold([], (known, app) ->
+    if pins.contains(app) && !known.contains(app) { known ++ [app] } else { known }
+  )
 }
 
 Target target(Release release) {
@@ -170,6 +181,15 @@ instance Show<App> {
 instance Textual<App> {
   parse(text) { if _name.fits(text) { Some(App(name = text)) } else { None } },
   toText(app) { app.name }
+}
+
+instance Textual<Apps> {
+  parse(text) {
+    names = text.split(",")
+    all = names.filterMap(Textual.parse)
+    if all.length() == names.length() { Some(Apps(all)) } else { None }
+  },
+  toText(apps) { String.join(apps.all.map((app) -> app.toText()), ",") }
 }
 
 instance Textual<Pin> {

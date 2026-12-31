@@ -2,6 +2,9 @@
 ///
 ///     POST /publish                  a document of `molt sign`, which has to be newer than the last
 ///     GET  /listen/{app}/{platform}  the newest document, and each newer one as soon as it is there
+///     GET  /listen/{app},{app}/{platform}   the same for several apps over one connection
+///
+/// Of several, those that nobody knows here are left out, and `NotFound` is for whoever names no other.
 ///
 /// What one listens to is an event stream, `text/event-stream`, whose events are documents. While
 /// there is nothing to tell, an empty comment goes out now and then: a proxy in between ends a
@@ -12,7 +15,7 @@ import Lib.Http (Header, Method, Request, Response, Status)
 import Lib.Http.Server (Route, Streamed)
 import Listeners (Crowded, Listeners, Origin, Room)
 import Newest (Newest)
-import Release (App, Pin, Platform, Refusal, Release, Target)
+import Release (App, Apps, Pin, Platform, Refusal, Release, Target)
 import Std.Bytes (Bytes)
 import Std.Chan (Chan)
 import Std.Log (Log)
@@ -63,19 +66,16 @@ Array<Route<[Serving, r]>> _routes(Settings settings, Chan<_Brought> brought) {
   [
     Server.at("publish", [Server.on(Post, (request) -> settings._publish(brought, request))]),
     Server.at("listen", [
-      Server.part((App app) ->
-        if settings.pins.contains(app) {
-          [
-            Server.part((Platform platform) -> [
-              Server.streaming(Get, (request, _) ->
-                settings._listen(request, Target(app, platform))
-              )
-            ])
-          ]
-        } else {
-          []
-        }
-      )
+      Server.part((Apps apps) -> match apps.among(settings.pins) {
+        [] -> [],
+        else known -> [
+          Server.part((Platform platform) -> [
+            Server.streaming(Get, (request, _) ->
+              settings._listen(request, known.map((app) -> Target(app, platform)))
+            )
+          ])
+        ]
+      })
     ])
   ]
 }
@@ -134,7 +134,7 @@ type _Own(
 Streamed<[State<Newest>, State<Listeners>, r]> _listen[State<Listeners>](
   Settings settings,
   Request request,
-  Target target
+  Array<Target> targets
 ) {
   header = Http.allHeaders(request).find(((name, _)) -> name == settings.originHeader)
   origin = Listeners.origin(header.map(((_, value)) -> value))
@@ -145,7 +145,7 @@ Streamed<[State<Newest>, State<Listeners>, r]> _listen[State<Listeners>](
     None -> Server.inParts(Okay, (send) -> using(
       () -> State.update((Listeners listeners) -> listeners.come(origin)),
       (_) -> State.update((Listeners listeners) -> listeners.leave(origin)),
-      (_) -> settings._tell(target, (text) -> send(Bytes.fromString(text)), None)
+      (_) -> settings._tell(targets, (text) -> send(Bytes.fromString(text)), [])
     ))
       .with(Http.contentType, Http.mediaType("text", "event-stream"))
       .with(own.cacheControl, "no-store, no-transform")
@@ -162,17 +162,19 @@ Streamed<r> _nothing(_Own own, Status status) {
 // Until the listener leaves. Who is slow gets the newest release and not those before it.
 _tell[Async, State<Newest>, r](
   Settings settings,
-  Target target,
+  Array<Target> targets,
   fn[Async, r](String) send,
-  Option<Release> told
+  Array<Release> told
 ) {
-  (newest, replaced) = Newest.see(target)
-  send(match newest {
-    Some(release) if newest != told -> _event(release),
-    else -> ":\n\n"
-  })
-  Chan.select([replaced.onReceive((_) -> ()), Chan.onTimeout(settings.silence, () -> ())])
-  settings._tell(target, send, newest)
+  seen = targets.map(Newest.see)
+  newest = seen.filterMap(((release, _)) -> release)
+  news = newest.filter((release) -> !told.contains(release))
+  send(if news.isEmpty() { ":\n\n" } else { String.join(news.map(_event), "") })
+  Chan.select(
+    seen.map(((_, replaced)) -> replaced.onReceive((_) -> ())) ++
+      [Chan.onTimeout(settings.silence, () -> ())]
+  )
+  settings._tell(targets, send, newest)
 }
 
 String _event(Release release) {

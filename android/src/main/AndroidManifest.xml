@@ -5,4 +5,19 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- From Android 12 an app may update itself without asking each time. -->
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"/>
+    <application>
+        <!-- Any app on the phone may bring a document. It is looked at only in an app that has `molt.listen`,
+             and only what this app's owner signed goes further. -->
+        <receiver
+            android:name="org.purplenoodlesoop.molt.Told"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="org.purplenoodlesoop.molt.TOLD"/>
+            </intent-filter>
+        </receiver>
+        <service
+            android:name="org.purplenoodlesoop.molt.Unseen"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE"/>
+    </application>
 </manifest>
