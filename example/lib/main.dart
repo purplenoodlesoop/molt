@@ -6,16 +6,23 @@ import "package:molt/molt.dart";
 const _push = String.fromEnvironment("PUSH");
 const _files = String.fromEnvironment("FILES");
 const _eager = bool.fromEnvironment("EAGER");
+const _watches = bool.fromEnvironment("WATCHES");
+
+final _feed = updateFeed.overrideWith(
+  Store.accum((_) => Feed(push: Uri.parse(_push), files: Uri.parse(_files))),
+);
+
+/// Android runs it without a window when another app brought a release while
+/// this one was closed.
+@pragma("vm:entry-point")
+void updateUnseen() => installUnseen({_feed});
 
 void main() => runApp(
   Caffeine(
     scopeFactory: (_) => Scope(
       overrides: {
-        updateFeed.overrideWith(
-          Store.accum(
-            (_) => Feed(push: Uri.parse(_push), files: Uri.parse(_files)),
-          ),
-        ),
+        _feed,
+        if (_watches) updateSisters.overrideWith(Store.accum((_) => true)),
         if (_eager)
           updateInstaller.overrideWith(Store.accum((_) => const _Unattended())),
         update,

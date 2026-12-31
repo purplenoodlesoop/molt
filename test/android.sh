@@ -10,6 +10,10 @@ platform=android
 suffix=.apk
 stop_services() { :; }
 phone=("$ANDROID_HOME/platform-tools/adb" -s "${1:?name the emulator, as adb devices does}")
+case "$("${phone[@]}" shell getprop ro.product.cpu.abi)" in
+  x86_64*) processor=android-x64 ;;
+  *) processor=android-arm64 ;;
+esac
 
 finish() {
   "${phone[@]}" uninstall "$app" >/dev/null 2>&1 || true
@@ -34,7 +38,7 @@ molt keys "$work/others" >/dev/null
 # shellcheck source=test/services.sh
 . test/services.sh
 for build in 1 2 3 4; do
-  (cd example && "$FLUTTER_ROOT/bin/flutter" build apk --release --target-platform android-arm64 \
+  (cd example && "$FLUTTER_ROOT/bin/flutter" build apk --release --target-platform "$processor" \
     --build-number="$build" \
     --dart-define=PUSH="http://10.0.2.2:$port/listen/$app/android" \
     --dart-define=FILES="http://10.0.2.2:$files_port")

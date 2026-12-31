@@ -67,6 +67,22 @@ aPlatformHearsOnlyOfItsOwn[Test, Go, Async]() {
   Test.assertEqual(forPhone, _next(listener))
 }
 
+severalAppsAreHeardOverOneConnection[Test, Go, Async]() {
+  owner = Owner.new()
+  tasks = Owner.target("tasks", Macos)
+  (note, task, newerNote) = (owner.signs(_mac, 1), owner.signs(tasks, 7), owner.signs(_mac, 2))
+  with folder = _temporary()
+  with url = _serving(owner, folder, _usual)
+  _ = _publish(url, note)
+  with listener = _listeningTo(url.to(["listen", "notes,unknown,tasks,notes", "macos"]))
+  Test.assertEqual(note, _next(listener))
+  // The one of the other app is not told again with it.
+  _ = _publish(url, task)
+  Test.assertEqual(task, _next(listener))
+  _ = _publish(url, newerNote)
+  Test.assertEqual(newerNote, _next(listener))
+}
+
 theNewestIsThereAfterARestart[Test, Go, Async]() {
   owner = Owner.new()
   (first, second) = (owner.signs(_mac, 1), owner.signs(_mac, 2))
@@ -174,7 +190,11 @@ a _listening[HttpStreams, Async, r](
   Release.Target target,
   a fn[Async, HttpStreams, r](Parts) action
 ) {
-  request = _from(Http.get(_listenAt(url, target)), "192.0.2.1")
+  _listeningTo(_listenAt(url, target), action)
+}
+
+a _listeningTo[HttpStreams, Async, r](Url url, a fn[Async, HttpStreams, r](Parts) action) {
+  request = _from(Http.get(url), "192.0.2.1")
   Task.scope(() -> {
     incoming = _sure(() -> HttpStreams.open(request, None, _patience).orRaise())
     action(incoming.parts)

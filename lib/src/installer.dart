@@ -1,3 +1,4 @@
+import "dart:async";
 import "dart:io";
 
 import "package:flutter/services.dart";
@@ -40,6 +41,9 @@ enum News {
 
   /// [Installer.silence] may be another one now.
   silence,
+
+  /// [Installer.sisters] may be others now.
+  sisters,
 }
 
 /// The native half: it alone decides what is signed, what is newer and what is
@@ -139,13 +143,44 @@ class Installer {
   Future<bool> livesOn() async =>
       await _channel.invokeMethod<bool>("livesOn") ?? false;
 
-  void onNews(void Function(News)? heard) => _channel.setMethodCallHandler(
-    heard == null
-        ? null
-        : (call) async {
-            if (News.values.asNameMap()[call.method] case final news?) {
-              heard(news);
-            }
-          },
-  );
+  /// The apps beside this one on the phone that announced [service] as where
+  /// they listen.
+  Future<List<String>> sisters(Uri service) async =>
+      await _channel.invokeListMethod<String>("sisters", "$service") ??
+      const [];
+
+  /// Wakes the sister that [document] is for, which looks at it itself.
+  Future<void> bring(Uint8List document) =>
+      _channel.invokeMethod<void>("bring", document);
+
+  /// [told] is what to do with a document that a sister brought. It answers
+  /// whether nothing is left to do with it, for now or for good.
+  void onNews(
+    void Function(News)? heard, {
+    Future<bool> Function(Uint8List document)? told,
+  }) {
+    _channel.setMethodCallHandler(
+      heard == null
+          ? null
+          : (call) async {
+              if (call.method == "told") {
+                return await told?.call(call.arguments as Uint8List) ?? true;
+              }
+              if (News.values.asNameMap()[call.method] case final news?) {
+                heard(news);
+              }
+            },
+    );
+    if (told != null) {
+      unawaited(_hears());
+    }
+  }
+
+  static Future<void> _hears() async {
+    try {
+      await _channel.invokeMethod<void>("hears");
+    } on MissingPluginException {
+      // Only Android has sisters.
+    }
+  }
 }

@@ -16,14 +16,15 @@ class NeedsYes : Exception("the owner has to agree")
 /**
  * One go at Android's package installer. The answer is true once the release is
  * in place, which the app rarely lives to hear, and false when the owner said no
- * or, [silently], came back to the app before it began.
+ * or, where nobody is asked, when [mayGoIn] says no before it began.
  */
 class Installation(
     private val context: Context,
-    private val silently: Boolean,
+    private val mayGoIn: (() -> Boolean)?,
     private val activity: () -> Activity?,
     private val done: (Result<Boolean>) -> Unit,
 ) : BroadcastReceiver() {
+    private val silently = mayGoIn != null
     private val installer = context.packageManager.packageInstaller
     private var id = 0
 
@@ -46,7 +47,7 @@ class Installation(
                 throw error
             }
             // Writing it took a moment, in which the owner may have come back.
-            if (silently && Runs.inFront) {
+            if (mayGoIn?.invoke() == false) {
                 session.abandon()
                 return done(Result.success(false))
             }

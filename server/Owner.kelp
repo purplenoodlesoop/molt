@@ -30,12 +30,16 @@ Owner new[Go]() {
   )
 }
 
-/// The pin of these keys for the app `notes`.
+/// The pin of these keys for the apps `notes` and `tasks`.
 Map<App, Pin> pins(Owner owner) {
   keys = Bytes.fromString("molt/v1 keys\0") ++ owner.classicalPublic ++ owner.quantumPublic
-  match (Textual.parse("notes"), Textual.parse(Hex.encode(Hash.sha256(keys)))) {
-    (Some(app), Some(pin)) -> Map.fromArray([(app, pin)]),
-    else -> unreachable("a name and a digest")
+  match (
+    Textual.parse("notes"),
+    Textual.parse("tasks"),
+    Textual.parse(Hex.encode(Hash.sha256(keys)))
+  ) {
+    (Some(notes), Some(tasks), Some(pin)) -> Map.fromArray([(notes, pin), (tasks, pin)]),
+    else -> unreachable("names and a digest")
   }
 }
 

@@ -18,6 +18,26 @@ let
   junit = jar "junit/junit/4.13.2/junit-4.13.2.jar" "sha256-jklbY0Rp1k+4rPo0laBly6zIoP/1XOHjEAe+TBbcV9M=";
   hamcrest = jar "org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar" "sha256-Zv3vkelzk0jfeglqo4SlaF9Oh1WEzOiThqekclHE2Ok=";
   kotlin = ../android/src;
+
+  onAndroid =
+    what: script:
+    task {
+      about = "${what} in the running emulator named, with the Android SDK in ANDROID_HOME";
+      tools = [
+        parts.molt
+        parts.molt-push
+        pkgs.curl
+        pkgs.python3
+        flutter.sdk
+      ];
+      run = ''
+        : "''${ANDROID_HOME:?set ANDROID_HOME to an Android SDK}"
+        FLUTTER_ROOT="$(flutter-root 2>/dev/null || dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
+        export FLUTTER_ROOT
+        export JAVA_HOME='${pkgs.jdk17}'
+        bash -euo pipefail ${script} "$@"
+      '';
+    };
 in
 {
   # The Android half's verifier against documents the signing tool has just
@@ -75,23 +95,9 @@ in
     '';
   };
 
-  test-android = task {
-    about = "Let the example app update itself in the running emulator named, with the Android SDK in ANDROID_HOME";
-    tools = [
-      parts.molt
-      parts.molt-push
-      pkgs.curl
-      pkgs.python3
-      flutter.sdk
-    ];
-    run = ''
-      : "''${ANDROID_HOME:?set ANDROID_HOME to an Android SDK}"
-      FLUTTER_ROOT="$(flutter-root)"
-      export FLUTTER_ROOT
-      export JAVA_HOME='${pkgs.jdk17}'
-      bash -euo pipefail test/android.sh "$@"
-    '';
-  };
+  test-android = onAndroid "Let the example app update itself" "test/android.sh";
+
+  test-android-closed = onAndroid "Let one app wake another that is closed, with releases and with forged ones" "test/closed.sh";
 
   mac = job {
     system = "aarch64-darwin";

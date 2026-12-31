@@ -7,6 +7,7 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.IBinder
 
@@ -31,7 +32,13 @@ class Keeper : Service() {
     companion object {
         private const val CHANNEL = "keeper"
 
+        /** The tests have one without it, which is closed once nobody looks at it. */
+        private fun isWanted(context: Context) = context.packageManager
+            .getApplicationInfo(context.packageName, PackageManager.GET_META_DATA)
+            .metaData.getBoolean("keeps")
+
         fun start(context: Context) {
+            if (!isWanted(context)) return
             val service = Intent(context, Keeper::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(service)
